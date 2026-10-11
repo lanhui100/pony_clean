@@ -147,6 +147,12 @@
 `2026-09-04-bar-state-disables-native-shadow`、`2026-09-06-capsule-morph-shadow-by-form`）。
 collapse 收尾（morph 结束 +50ms）阴影消失一跳是“落定”语义，原生阴影无法渐隐，接受。
 
+### 方案 A 恒关原生阴影（2026-10-11，用户实测错位边框/阴影回访）
+用户报告：胶囊态与磁吸进度条态均存在错位的边框/阴影。根因：`CS_DROPSHADOW` 为 tao 多窗共享窗口类样式，island 初始化与 `set_island_expanded` 两处 `set_native_shadow(hwnd, true)` 会把 capsule 一并开启；且 DWM 阴影沿「窗口 Region 与 CSS 视觉矩形偏移（pill 166×44 含 3px/2px 抗锯齿余量，视觉 160×40）+ 过渡并集 Region」投影，出现 2-3px 错位框影。
+裁决：**方案 A 恒关闭原生阴影**——`CapsuleForm::wants_shadow` 恒 false；全部 4 处 `set_native_shadow` 调用点恒传 false（capsule 初始化 / island 初始化 / `set_island_expanded` / `apply_capsule_region`）。CSS 壳层为不透明圆角实体、无阴影边距，恒关后彻底消除错位投影；`set_native_shadow` 保留为幂等关闭钩子（未来若恢复阴影仅需改布尔值并同步本段决策）。
+- 影响：§3.2 首选原生阴影 / 回退 CSS box-shadow 策略作废；§7 验收第 2 条「三形态均有可见阴影」改为「三形态均无原生投影、无错位边框/阴影」。
+- 决策记录：`2026-10-11-shadow-always-off`（决策表不改写，仅追加修订段）。
+
 ### 关键修订（用户实测反馈后，2026-08-08 二次修订）
 用户实测面板透明、无毛玻璃、阴影不自然 → 修正两处：
 1. **毛玻璃回退 SWCA Acrylic**：此前按「区域化 DwmEnableBlurBehindWindow」实现，实测在透明 WebView2 窗口返回成功但不出毛玻璃。已恢复 `apply_acrylic_swca` 为首选；移除 `apply_island_blur`/`DWM_BLURBEHIND` 等死代码

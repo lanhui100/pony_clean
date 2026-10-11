@@ -38,3 +38,6 @@ Desktop.ini
 # Pi agent local config
 .pi/
 .diag/
+
+# Agent run temp files
+.tmp/

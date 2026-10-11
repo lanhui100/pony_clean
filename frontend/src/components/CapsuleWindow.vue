@@ -235,6 +235,8 @@ function onIslandFadeComplete() {
   transform-origin: 0 0;
   /* 静止/入层终态的圆角形状（子层通过 var(--shape) 继承） */
   --shape: var(--shape-to);
+  border-radius: var(--shape);
+  overflow: hidden;
 }
 
 .content-layer:active {

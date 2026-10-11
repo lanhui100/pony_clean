@@ -433,12 +433,9 @@ unsafe fn capsule_form_region(hwnd: isize, geo: CapsuleGeometry) -> Option<isize
 /// 形状（收缩时左右端尤其明显）。并集覆盖动画全程的扫掠区域，结束后由延迟
 /// 同步切到目标形态的精确 Region。
 ///
-/// 不加阴影外扩：阴影由原生 DWM（CS_DROPSHADOW）按本 Region 形状投影。
-/// 方向化阴影策略（SPEC-036；前身为 SPEC-029 分形态策略的“过渡并集期保留投影”）：
-/// 影子跟随目标形态（pill 开 / bar 关），与过渡标志解耦——收起（form=bar）起点即关，
-/// 并集 Region 轮廓与 CSS morph 中间帧的错位投影全程不可见；展开（form=pill）
-/// 过渡期保持开（island 进入动画与拖动 lift 暗示依赖过渡期有影；单 class 位无法
-/// 同时满足 capsule-OFF/island-ON，见 set_native_shadow 文档）。
+/// 不加阴影外扩：阴影恒关（方案 A，取代 SPEC-036 方向化决策）——CS_DROPSHADOW
+/// 为 tao 所有窗口共享的类样式，island 端显式开影会同步波及 capsule；CSS 圆角壳层
+/// 无阴影边距，关闭原生投影可彻底消除并集/偏移 Region 上的错位投影与残影。
 /// 开关经 set_native_shadow（共享类安全见其文档），样式变化由随后的
 /// refresh_window_frame（SWP_FRAMECHANGED）一次生效。
 /// 注意：SetWindowRgn 成功后 region 归系统所有，不得 DeleteObject。
@@ -489,10 +486,8 @@ unsafe fn apply_capsule_region(hwnd: isize, transitioning: bool) {
             eprintln!("[PonyClean] SetWindowRgn failed, keeping previous region+shadow");
             return;
         }
-        // 方向化阴影（SPEC-036）：影子跟随目标形态，与 transitioning 解耦。
-        // geo 来自调用方已更新的窗口属性（set_capsule_geometry 先写属性后调本函数，
-        // 初始化路径同样先置 pill 属性）。过渡调用的影子值恒等于其目标形态的精确值，
-        // 故相对紧随其后的精确同步永远无跳变（幂等）；island 进入/拖动等 pill 路径全程 ON。
+        // 方案 A 恒关原生阴影：wants_shadow 恒 false，过渡/精确调用错序时
+        // 影子恒为关，无跳变、无并集 Region 错位投影（见 set_native_shadow 文档）。
         let want_shadow = geo.form.wants_shadow();
         set_native_shadow(hwnd, want_shadow);
         // 阴影残留修复（用户反馈：收起为贴边条后右侧灰黑污迹持续存在）：
@@ -726,18 +721,12 @@ unsafe extern "system" fn hit_test_subclass(
 
 /// 设置原生 Windows 阴影（CS_DROPSHADOW 类样式）开/关（幂等，变化时记日志）。
 ///
-/// 面板即窗口，无 CSS 阴影边距；阴影由 DWM 按窗口 Region 形状（圆角面板 /
-/// 胶囊 / 进度条各自形状）投影。CS_DROPSHADOW 是经典 popup+region 方案。
-///
-/// 注意（共享类安全）：tao 默认所有窗口共享同一窗口类（"Window Class"，
-/// tauri-runtime-wry 未覆写 window_classname），此类样式是进程级共享的——
-/// 为胶囊 bar 态关闭阴影的同时也会关掉 island 的。方向化决策（SPEC-036）下：
-/// 关闭发生在目标 form=bar 的调用（收起过渡起点 + 精确 bar 同步），而收起过渡
-/// 仅在 island 隐藏时可达（前端 collapseToBar 守卫 islandState==='idle'）；
-/// 每个 island 展开路径的影子值皆为 ON（bar 态先走 expandToPill 的过渡并集
-/// form=pill，或 pill 态本就 ON），过渡调用相对精确同步永远无跳变；
-/// hideIsland 的 ~220ms 双窗重叠期形态仍是 pill（ON）。故共享类无冲突，
-/// 恢复条件：若将来出现双窗同屏常驻且阴影需求相异，需改用他法（见决策记录）。
+/// 方案 A（2026-10-11）：阴影恒关。tao 默认所有窗口共享同一窗口类
+/// （tauri-runtime-wry 未覆写 window_classname），CS_DROPSHADOW 是进程级一位——
+/// island 端显式开影会同步波及 capsule 窗口，DWM 按（并集/偏移）Region 投影即
+/// 表现为胶囊态与磁吸进度条态的错位边框/阴影。CSS 圆角壳层用不透明渐变色绘制
+/// 实体且无阴影边距，关闭原生投影视觉零损失。所有调用点恒传 false；本函数仅
+/// 保留幂等关闭能力，作为未来如需恢复阴影时仅改一处的钩子。
 ///
 /// 类样式变化后需 SWP_FRAMECHANGED 才能生效，由调用方 refresh_window_frame 覆盖。
 #[cfg(target_os = "windows")]
@@ -766,7 +755,7 @@ unsafe fn set_native_shadow(hwnd: isize, enable: bool) {
 /// 面板即窗口（SPEC-029 二次修订）：无阴影边距，CSS 面板占满窗口；毛玻璃由
 /// 窗口级 SWCA Acrylic（apply_island_vibrancy）铺满整个窗口（不被 Region 裁剪），
 /// 因此窗口尺寸 = 面板尺寸、无外圈直角毛玻璃。圆角 Region + CSS 圆角壳层对齐；
-/// 阴影用原生 CS_DROPSHADOW 按 Region 投影。
+/// 原生 CS_DROPSHADOW 恒关闭（方案 A：共享窗口类样式，开启会波及 capsule，见 set_native_shadow 文档）。
 #[cfg(target_os = "windows")]
 pub fn install_hit_test_subclass(app: &AppHandle) -> Result<(), String> {
     // 胶囊窗口：命中/裁剪区域由 set_capsule_geometry 按形态+贴边动态维护，
@@ -804,7 +793,8 @@ pub fn install_hit_test_subclass(app: &AppHandle) -> Result<(), String> {
         }
     }
 
-    // island 窗口：整窗圆角（16px）区域，命中区域为全窗口，原生阴影
+    // island 窗口：整窗圆角（16px）区域，命中区域为全窗口，无原生阴影
+    // （方案 A：CS_DROPSHADOW 为共享类样式，任何窗口开启都会影响 capsule，恒关闭）
     for label in ["island"] {
         if let Some(window) = app.get_webview_window(label) {
             let _ = window.set_decorations(false);
@@ -832,7 +822,8 @@ pub fn install_hit_test_subclass(app: &AppHandle) -> Result<(), String> {
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style | WS_EX_TOOLWINDOW);
             }
 
-            set_native_shadow(hwnd, true);
+            // 方案 A：island 亦不开启原生阴影（共享类安全，恒关闭）
+            set_native_shadow(hwnd, false);
             apply_island_region(hwnd);
             eprintln!("[PonyClean] Prepared floating window: {label}");
         }
@@ -950,8 +941,8 @@ pub fn install_hit_test_subclass(_app: &AppHandle) -> Result<(), String> {
 /// Region 的并集（中间帧不被旧轮廓裁剪）；动画结束后前端再次调用（省略该参数）
 /// 切换为目标形态的精确 Region。
 ///
-/// 影子不依赖 `transitioning`（SPEC-036 方向化：`CapsuleForm::wants_shadow` 只看
-/// `form`），过渡/精确调用错序时影子恒收敛于所应用 Region 的形态。
+/// 影子恒关闭（方案 A：`CapsuleForm::wants_shadow` 恒为 false，过渡/精确调用错序时
+/// 不会产生原生 DWM 投影，消除错位边框/阴影）。
 #[tauri::command]
 pub fn set_capsule_geometry(
     app: AppHandle,
@@ -1148,17 +1139,14 @@ pub fn set_island_expanded(app: AppHandle, expanded: bool) -> Result<(), String>
         window
             .set_size(tauri::LogicalSize::new(LOGICAL_W, h))
             .map_err(|e| e.to_string())?;
-        // 圆角 Region + 原生阴影：窗口 resize 后客户端矩形可能尚未稳定，
+        // 圆角 Region + 无原生阴影（方案 A）：窗口 resize 后客户端矩形可能尚未稳定，
         // 立即应用一次，并延迟 40ms 重算兜底（与胶囊 set_capsule_geometry 同策略）。
         // 毛玻璃为窗口级 SWCA Acrylic（apply_island_vibrancy），无需随尺寸重设。
-        // 显式开影（SPEC-036 A-P2-1）：island 有影此前依赖 capsule 侧调用把共享
-        // class 位留在 ON；bar 态进入时 capsule 的过渡 invoke 是 fire-and-forget，
-        // 若 ON 落地晚于 island 首绘则 island 无影且无纠正。island 可见时 capsule
-        // 必隐藏（pill），显式 ON 无共享类冲突；apply_island_region 内的
-        // refresh_window_frame 让样式一次生效。
+        // 共享类恒关闭 CS_DROPSHADOW（island 开启会波及 capsule，方案 A 统一去影），
+        // apply_island_region 内的 refresh_window_frame 让样式一次生效。
         if let Some(hwnd) = get_hwnd_for_label(&app, "island") {
             unsafe {
-                set_native_shadow(hwnd, true);
+                set_native_shadow(hwnd, false);
                 apply_island_region(hwnd);
             }
         }
@@ -1380,7 +1368,7 @@ mod tests {
     /// 方案 A 机器可查承诺：Pill 与 Bar 均不启用原生 DWM 阴影，
     /// 彻底消除 GDI 阶梯区域导致的粗糙毛刺和残影问题。
     #[test]
-    fn wants_shadow_follows_form() {
+    fn shadow_always_disabled() {
         assert!(!CapsuleForm::Pill.wants_shadow());
         assert!(!CapsuleForm::Bar.wants_shadow());
     }

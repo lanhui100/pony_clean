@@ -99,7 +99,7 @@ const memBg = computed(() => {
 <style scoped>
 .capsule-bar {
   background:
-    linear-gradient(180deg, rgba(42, 39, 35, 0.98), rgba(20, 19, 18, 0.96));
+    linear-gradient(180deg, rgba(32, 30, 27, 1), rgba(18, 17, 16, 1));
   border: 0;
   /* 胶囊四角全圆；圆角随父层 morph 过渡（--shape 由 CapsuleWindow 注入，
      从 bar 的「贴边侧方角」形状渐变而来），缺省即全圆角胶囊 */
@@ -108,18 +108,16 @@ const memBg = computed(() => {
     border-radius 300ms cubic-bezier(0.22, 1, 0.36, 1),
     box-shadow 0.25s ease,
     border-color 0.25s ease;
-  /* 顶部内高光发丝线，无原生 DWM 阴影 */
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  /* 去除 inset 阴影，避免在 Windows DWM 透明窗口合成与圆角边缘产生虚边伪影 */
+  box-shadow: none;
 }
 
 .progress-fill {
   opacity: 0.72;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10);
 }
 
 .capsule-hovered {
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.12),
     0 0 14px rgba(255, 255, 255, 0.07),
     0 0 28px rgba(255, 255, 255, 0.04);
 }
