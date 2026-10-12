@@ -41,3 +41,19 @@ Desktop.ini
 
 # Agent run temp files
 .tmp/
+
+# Probe/debug logs
+*.log
+# Probe/debug transient files (repo root only)
+/bg_marker.txt
+/curlver.txt
+/diffstat.txt
+/fetch_log.txt
+/gproc.txt
+/ls*.txt
+/pac.txt
+/proc*.txt
+/proxytest.txt
+/push_*.txt
+/ssh_log.txt
+/test_rsa_log.txt
