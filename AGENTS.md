@@ -5,6 +5,7 @@ Windows 极简桌面小组件：进程监控报警 + C盘安全分析清理。Ru
 
 ## 文档入口
 - [文档索引](docs/README.md) — 架构 / 设计决策 / 任务系统
+- [文档标准](docs/AGENTS.md) — tier 分类、写作规则与 slop checklist
 - [架构图](docs/ARCHITECTURE.md) — 模块依赖、数据流、项目地图
 - [设计决策](docs/DESIGN.md) — ADR 技术选型记录
 
