@@ -57,3 +57,18 @@ Desktop.ini
 /push_*.txt
 /ssh_log.txt
 /test_rsa_log.txt
+
+# Competing JS lockfiles (project standardizes on npm + frontend/package-lock.json)
+pnpm-lock.yaml
+yarn.lock
+
+# Secrets, local env, and code-signing certificates/keys
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+*.crt
+*.cer
