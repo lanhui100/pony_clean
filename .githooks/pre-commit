@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
+# >>> ponygo-gate: adr-verify v2 >>>
+if [ -f "$(git rev-parse --show-toplevel)/.meta/gates/adr-verify.sh" ]; then
+  bash "$(git rev-parse --show-toplevel)/.meta/gates/adr-verify.sh" || exit 1
+else
+  printf '[pre-commit] 拒绝：缺失 .meta/gates/adr-verify.sh（A1 不可判定 = fail-closed）→ 跑 ponygo init 补回\n' >&2
+  exit 1
+fi
+# <<< ponygo-gate: adr-verify v2 <<<
 # ponygo 本地层（秒级）：格式 + 空白/冲突标记 + 决策记录格式门
 set -e
 cargo fmt --check
 git diff --cached --check
-bash .meta/gates/notes-format.sh
