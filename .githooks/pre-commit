@@ -8,6 +8,6 @@ else
 fi
 # <<< ponygo-gate: adr-verify v2 <<<
 # ponygo 本地层（秒级）：格式 + 空白/冲突标记 + 决策记录格式门
-set -e
+set -euo pipefail
 cargo fmt --check
 git diff --cached --check
