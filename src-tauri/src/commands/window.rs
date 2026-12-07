@@ -499,19 +499,6 @@ unsafe fn apply_capsule_region(hwnd: isize, transitioning: bool) {
 }
 
 #[cfg(target_os = "windows")]
-unsafe fn cursor_in_capsule_region(hwnd: isize, pt: POINT) -> bool {
-    let geo = unsafe { read_capsule_geometry(hwnd) };
-    let Some((x, y, w, h)) = (unsafe { capsule_content_phys(hwnd, geo) }) else {
-        return false;
-    };
-    let mut cpt = pt;
-    if unsafe { ScreenToClient(hwnd, &mut cpt) } == 0 {
-        return false;
-    }
-    cpt.x >= x && cpt.x < x + w && cpt.y >= y && cpt.y < y + h
-}
-
-#[cfg(target_os = "windows")]
 unsafe fn refresh_window_frame(hwnd: isize) {
     const SWP_NOSIZE: u32 = 0x0001;
     const SWP_NOMOVE: u32 = 0x0002;
