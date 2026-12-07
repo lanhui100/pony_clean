@@ -3,6 +3,7 @@ import { ref, computed, watch, onUnmounted } from 'vue'
 import { X, Droplets, Loader2, Pin, PinOff } from 'lucide-vue-next'
 import { Toast } from '../components/ui/toast'
 import NetDot from '../components/NetDot.vue'
+import SparklineChart, { type SparklineTone } from '../components/SparklineChart.vue'
 import { useMonitor, type ProcessInfo } from '../composables/useMonitor'
 
 const {
@@ -19,13 +20,21 @@ const {
   netLatencyMs,
   netDownBps,
   netUpBps,
+  gpuPercent,
+  diskReadBps,
+  diskWriteBps,
+  diskIoBps,
+  cpuHistory,
+  memHistory,
+  gpuHistory,
+  diskIoHistory,
 } = useMonitor()
 
 const props = defineProps<{
   search: string
 }>()
 
-const sortKey = ref<'name' | 'cpu' | 'mem_mb' | 'mem_pct'>('cpu')
+const sortKey = ref<'name' | 'cpu' | 'mem_mb' | 'mem_pct' | 'disk_io'>('cpu')
 const sortDir = ref<'asc' | 'desc'>('desc')
 
 // 图标缓存：exe_path → base64 data URL
@@ -75,6 +84,7 @@ async function handleTrim() {
 
 interface ProcessRow extends ProcessInfo {
   mem_pct: number
+  disk_io: number
 }
 
 const filtered = computed(() => {
@@ -82,24 +92,23 @@ const filtered = computed(() => {
   let list: ProcessRow[] = processes.value.map(p => ({
     ...p,
     mem_pct: total > 0 ? (p.mem_mb / total) * 100 : 0,
+    disk_io: (p.disk_read_bps ?? 0) + (p.disk_write_bps ?? 0),
   }))
-  if (!props.search.trim()) {
-    // 无搜索时：取 CPU 最高前 20 个（进程已按 CPU 降序排列）
-    list = list.slice(0, 20)
-  } else {
-    // 有搜索时：搜索全部进程
-    const q = props.search.toLowerCase()
+  const q = props.search.trim().toLowerCase()
+  if (q) {
     list = list.filter(p => p.name.toLowerCase().includes(q))
   }
   const key = sortKey.value
   const dir = sortDir.value
-  return list.toSorted((a, b) => {
-    let va: string | number = a[key]
-    let vb: string | number = b[key]
+  const sorted = list.toSorted((a, b) => {
+    const va: string | number = a[key]
+    const vb: string | number = b[key]
     if (va < vb) return dir === 'asc' ? -1 : 1
     if (va > vb) return dir === 'asc' ? 1 : -1
     return 0
   })
+  // 无搜索时展示当前排序口径 Top 20（支持按磁盘 I/O 或内存排行直接浮现高载进程）
+  return q ? sorted : sorted.slice(0, 20)
 })
 
 // 为当前显示的进程异步加载图标
@@ -141,37 +150,71 @@ function memThreshold(pct: number) {
   return 'high'
 }
 
-function cpuColor(v: number) {
-  const t = cpuThreshold(v)
-  if (t === 'low') return 'bg-success'
-  if (t === 'mid') return 'bg-warning'
-  return 'bg-destructive'
+function gpuThreshold(v: number) {
+  if (v < 55) return 'low'
+  if (v < 85) return 'mid'
+  return 'high'
 }
+
+function diskIoThreshold(bps: number) {
+  const mb = bps / (1024 * 1024)
+  if (mb < 50) return 'low'
+  if (mb < 150) return 'mid'
+  return 'high'
+}
+
+function thresholdToTone(level: 'low' | 'mid' | 'high'): SparklineTone {
+  if (level === 'high') return 'coral'
+  if (level === 'mid') return 'amber'
+  return 'gold'
+}
+
+const cpuTone = computed<SparklineTone>(() =>
+  thresholdToTone(cpuThreshold(summary.value?.cpu_total ?? 0)),
+)
+const memTone = computed<SparklineTone>(() =>
+  thresholdToTone(memThreshold(memPct.value)),
+)
+const gpuTone = computed<SparklineTone>(() => {
+  if (gpuPercent.value === null) return 'muted'
+  return thresholdToTone(gpuThreshold(gpuPercent.value))
+})
+const diskIoTone = computed<SparklineTone>(() =>
+  thresholdToTone(diskIoThreshold(diskIoBps.value)),
+)
 
 function cpuTextColor(v: number) {
   const t = cpuThreshold(v)
-  if (t === 'low') return ''
+  if (t === 'low') return 'text-foreground/95'
   if (t === 'mid') return 'text-warning'
   return 'text-destructive'
 }
 
-function memColor(pct: number) {
+function memTextColor(pct: number) {
   const t = memThreshold(pct)
-  if (t === 'low') return 'bg-success'
-  if (t === 'mid') return 'bg-warning'
-  return 'bg-destructive'
+  if (t === 'low') return 'text-foreground/95'
+  if (t === 'mid') return 'text-warning'
+  return 'text-destructive'
+}
+
+function gpuTextColor(v: number | null) {
+  if (v === null) return 'text-muted-foreground/70'
+  const t = gpuThreshold(v)
+  if (t === 'low') return 'text-foreground/95'
+  if (t === 'mid') return 'text-warning'
+  return 'text-destructive'
+}
+
+function diskIoTextColor(bps: number) {
+  const t = diskIoThreshold(bps)
+  if (t === 'low') return 'text-foreground/95'
+  if (t === 'mid') return 'text-warning'
+  return 'text-destructive'
 }
 
 function fmMemGb(mb: number) {
   if (!Number.isFinite(mb)) return '—'
   return (mb / 1024).toFixed(1)
-}
-
-function memTextColor(pct: number) {
-  const t = memThreshold(pct)
-  if (t === 'low') return ''
-  if (t === 'mid') return 'text-warning'
-  return 'text-destructive'
 }
 
 function fmMem(mb: number) {
@@ -183,6 +226,16 @@ function fmMem(mb: number) {
 function fmPct(v: number) {
   if (v <= 0) return '—'
   return `${v.toFixed(1)}%`
+}
+
+/** 进程行磁盘 I/O 紧凑格式化（零吞吐显示「—」） */
+function fmProcIo(bps: number): string {
+  if (!Number.isFinite(bps) || bps <= 0) return '—'
+  if (bps < 1024) return `${Math.round(bps)}B`
+  const kb = bps / 1024
+  if (kb < 1024) return `${kb >= 100 ? Math.round(kb) : kb.toFixed(0)}K`
+  const mb = kb / 1024
+  return `${mb >= 10 ? mb.toFixed(0) : mb.toFixed(1)}M`
 }
 
 /** 速率展示值：offline 时传 NaN → 显示「—」（质量探的是公网，速率是全部接口合计，口径不同不混显） */
@@ -203,6 +256,9 @@ function speedParts(bps: number): { value: string; unit: string } {
 
 const downText = computed(() => speedParts(downShown.value))
 const upText = computed(() => speedParts(upShown.value))
+const diskIoText = computed(() => speedParts(diskIoBps.value))
+const diskReadText = computed(() => speedParts(diskReadBps.value))
+const diskWriteText = computed(() => speedParts(diskWriteBps.value))
 
 async function handleKill(p: ProcessRow) {
   if (confirmPid.value === p.pid) {
@@ -242,76 +298,131 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="relative flex h-full flex-col gap-2 pt-2.5">
-    <!-- 正三角统计：PIDs 在上，CPU + MEM 在下 -->
-    <div class="flex flex-col items-center gap-1.5">
-      <!-- PIDs -->
-      <div class="flex flex-col items-center">
-        <span class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground/70">PIDs</span>
-        <span class="text-xl font-bold tabular-nums leading-none text-foreground/90">
+  <div class="relative flex h-full flex-col gap-2 pt-2">
+    <!-- 顶部操作条：PIDs 计数 + 固定列表 / 内存整理按钮 -->
+    <div class="flex items-center justify-between px-0.5">
+      <div class="flex items-baseline gap-1.5">
+        <span class="text-[10px] font-medium uppercase tracking-wider text-muted-foreground/70">PIDs</span>
+        <span class="text-sm font-semibold tabular-nums text-foreground/90">
           {{ summary?.process_count ?? 0 }}
         </span>
+        <span
+          v-if="paused"
+          class="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary/90"
+        >
+          已固定
+        </span>
       </div>
-      <!-- CPU + MEM -->
-      <div class="flex items-center justify-center gap-10">
-        <div class="flex flex-col items-center">
-          <span class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground/70">CPU</span>
-          <span class="text-xl font-bold tabular-nums leading-none" :class="cpuTextColor(summary?.cpu_total ?? 0)">
-            {{ summary ? summary.cpu_total.toFixed(1) : '—' }}<span class="text-xs" :class="cpuTextColor(summary?.cpu_total ?? 0)">%</span>
+      <div class="flex items-center gap-1">
+        <button
+          class="flex h-7 w-7 items-center justify-center rounded-md transition-colors disabled:opacity-50"
+          :class="paused ? 'bg-primary/20 text-primary' : 'text-primary/70 hover:bg-primary/15 hover:text-primary'"
+          :title="paused ? '已固定列表，点击恢复刷新' : '固定列表（暂停刷新，便于操作）'"
+          @click="togglePinned"
+        >
+          <PinOff v-if="paused" class="h-3.5 w-3.5" />
+          <Pin v-else class="h-3.5 w-3.5" />
+        </button>
+        <button
+          class="flex h-7 w-7 items-center justify-center rounded-md text-primary/70 transition-colors hover:bg-primary/15 hover:text-primary disabled:opacity-50"
+          :disabled="trimming"
+          :title="trimming ? '整理中...' : '内存整理'"
+          @click="handleTrim"
+        >
+          <Loader2 v-if="trimming" class="h-3.5 w-3.5 animate-spin" />
+          <Droplets v-else class="h-3.5 w-3.5" />
+        </button>
+      </div>
+    </div>
+
+    <!-- 2×2 紧凑指标卡片：CPU / MEM / GPU / Disk I/O（带实时迷你波形图） -->
+    <div class="grid grid-cols-2 gap-1.5" :class="{ 'opacity-65': paused }">
+      <!-- CPU Card -->
+      <div class="flex flex-col justify-between rounded-lg border border-white/[0.07] bg-white/[0.03] px-2.5 py-2">
+        <div class="flex items-baseline justify-between gap-1">
+          <span class="text-[10px] font-medium uppercase tracking-wider text-muted-foreground/75">CPU</span>
+          <span class="text-base font-bold tabular-nums leading-none" :class="cpuTextColor(summary?.cpu_total ?? 0)">
+            {{ summary ? summary.cpu_total.toFixed(1) : '—' }}<span class="text-[10px] font-semibold">%</span>
           </span>
         </div>
-        <div class="flex flex-col items-center">
-          <span class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground/70">MEM</span>
-          <span class="text-xl font-bold tabular-nums leading-none" :class="memTextColor(memPct)">
-            {{ memPct ? memPct.toFixed(1) : '—' }}<span class="text-xs" :class="memTextColor(memPct)">%</span>
-          </span>
+        <div class="mt-1.5">
+          <SparklineChart :data="cpuHistory" :min="0" :max="100" :tone="cpuTone" :height="24" :dimmed="paused" />
         </div>
       </div>
-      <!-- NET（SPEC-032）：下行/上行速率 + 质量点；与 CPU/MEM 行同构；
-           固定列表（paused）时快照冻结，整行淡化提示 -->
-      <div class="flex items-center justify-center gap-10" :class="{ 'opacity-50': paused }">
-        <div class="flex flex-col items-center">
-          <span class="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground/70">
-            <NetDot class="-mb-px" :status="netQuality" :latency-ms="netLatencyMs" :size="7" glow />
-            <span>↓ DOWN</span>
+
+      <!-- MEM Card -->
+      <div class="flex flex-col justify-between rounded-lg border border-white/[0.07] bg-white/[0.03] px-2.5 py-2">
+        <div class="flex items-baseline justify-between gap-1">
+          <span class="text-[10px] font-medium uppercase tracking-wider text-muted-foreground/75">
+            MEM
+            <span v-if="summary" class="ml-0.5 font-normal normal-case tracking-normal text-muted-foreground/60">
+              {{ fmMemGb(summary.mem_used_mb) }}/{{ fmMemGb(summary.mem_total_mb) }}G
+            </span>
           </span>
-          <span class="text-xl font-bold tabular-nums leading-none text-foreground/90" title="网络下行速率（全部网卡合计）">
-            {{ downText.value }}<span class="text-xs">{{ downText.unit }}</span>
+          <span class="text-base font-bold tabular-nums leading-none" :class="memTextColor(memPct)">
+            {{ memPct ? memPct.toFixed(1) : '—' }}<span class="text-[10px] font-semibold">%</span>
           </span>
         </div>
-        <div class="flex flex-col items-center">
-          <span class="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground/70">
-            <span class="w-[7px]" aria-hidden="true" />
-            <span>↑ UP</span>
+        <div class="mt-1.5">
+          <SparklineChart :data="memHistory" :min="0" :max="100" :tone="memTone" :height="24" :dimmed="paused" />
+        </div>
+      </div>
+
+      <!-- GPU Card -->
+      <div
+        class="flex flex-col justify-between rounded-lg border border-white/[0.07] bg-white/[0.03] px-2.5 py-2"
+        :title="gpuPercent === null ? '当前环境不支持 GPU 计数器或无独立显卡' : `GPU 3D 引擎占用 ${gpuPercent.toFixed(1)}%`"
+      >
+        <div class="flex items-baseline justify-between gap-1">
+          <span class="text-[10px] font-medium uppercase tracking-wider text-muted-foreground/75">GPU</span>
+          <span class="text-base font-bold tabular-nums leading-none" :class="gpuTextColor(gpuPercent)">
+            <template v-if="gpuPercent !== null">
+              {{ gpuPercent.toFixed(1) }}<span class="text-[10px] font-semibold">%</span>
+            </template>
+            <template v-else>--</template>
           </span>
-          <span class="text-xl font-bold tabular-nums leading-none text-foreground/90" title="网络上行速率（全部网卡合计）">
-            {{ upText.value }}<span class="text-xs">{{ upText.unit }}</span>
+        </div>
+        <div class="mt-1.5">
+          <SparklineChart :data="gpuHistory" :min="0" :max="100" :tone="gpuTone" :height="24" :dimmed="paused || gpuPercent === null" />
+        </div>
+      </div>
+
+      <!-- Disk I/O Card -->
+      <div
+        class="flex flex-col justify-between rounded-lg border border-white/[0.07] bg-white/[0.03] px-2.5 py-2"
+        :title="`读 ${diskReadText.value} ${diskReadText.unit} · 写 ${diskWriteText.value} ${diskWriteText.unit}`"
+      >
+        <div class="flex items-baseline justify-between gap-1">
+          <span class="text-[10px] font-medium uppercase tracking-wider text-muted-foreground/75">DISK I/O</span>
+          <span class="text-base font-bold tabular-nums leading-none" :class="diskIoTextColor(diskIoBps)">
+            {{ diskIoText.value }}<span class="ml-0.5 text-[10px] font-semibold">{{ diskIoText.unit }}</span>
           </span>
+        </div>
+        <div class="mt-1.5">
+          <SparklineChart :data="diskIoHistory" :min="0" :tone="diskIoTone" :height="24" :dimmed="paused" />
         </div>
       </div>
     </div>
 
-    <!-- 固定进程列表按钮（右上角，仅图标） -->
-    <button
-      class="absolute right-8 top-2.5 flex h-7 w-7 items-center justify-center rounded-md transition-colors disabled:opacity-50"
-      :class="paused ? 'bg-primary/20 text-primary' : 'text-primary/70 hover:bg-primary/15 hover:text-primary'"
-      :title="paused ? '已固定列表，点击恢复刷新' : '固定列表（暂停刷新，便于操作）'"
-      @click="togglePinned"
+    <!-- 底部紧凑网速行（SPEC-032 + SPEC-039） -->
+    <div
+      class="flex items-center justify-between rounded-lg border border-white/[0.06] bg-white/[0.02] px-2.5 py-1.5 text-xs"
+      :class="{ 'opacity-50': paused }"
     >
-      <PinOff v-if="paused" class="h-4 w-4" />
-      <Pin v-else class="h-4 w-4" />
-    </button>
-
-    <!-- Trim memory 按钮（右上角，仅图标） -->
-    <button
-      class="absolute right-0 top-2.5 flex h-7 w-7 items-center justify-center rounded-md text-primary/70 transition-colors hover:bg-primary/15 hover:text-primary disabled:opacity-50"
-      :disabled="trimming"
-      :title="trimming ? '整理中...' : '内存整理'"
-      @click="handleTrim"
-    >
-      <Loader2 v-if="trimming" class="h-4 w-4 animate-spin" />
-      <Droplets v-else class="h-4 w-4" />
-    </button>
+      <div class="flex items-center gap-1.5" title="网络下行速率（全部网卡合计）">
+        <NetDot :status="netQuality" :latency-ms="netLatencyMs" :size="7" glow />
+        <span class="text-[10px] font-medium uppercase tracking-wider text-muted-foreground/70">↓ DOWN</span>
+        <span class="font-semibold tabular-nums text-foreground/90">
+          {{ downText.value }}<span class="ml-0.5 text-[10px] text-muted-foreground">{{ downText.unit }}</span>
+        </span>
+      </div>
+      <div class="flex items-center gap-1.5" title="网络上行速率（全部网卡合计）">
+        <span class="text-[10px] font-medium uppercase tracking-wider text-muted-foreground/70">↑ UP</span>
+        <span class="font-semibold tabular-nums text-foreground/90">
+          {{ upText.value }}<span class="ml-0.5 text-[10px] text-muted-foreground">{{ upText.unit }}</span>
+        </span>
+      </div>
+    </div>
 
     <!-- Trim feedback toast -->
     <Toast
@@ -344,8 +455,8 @@ onUnmounted(() => {
     <div v-if="loading" class="flex flex-1 flex-col gap-0.5">
       <div v-for="i in 8" :key="i" class="flex h-6 items-center gap-3 rounded px-2">
         <div class="h-2.5 w-32 rounded-sm bg-white/15 animate-pulse" />
-        <div class="h-2.5 w-12 rounded-sm bg-white/15 animate-pulse" />
-        <div class="h-2.5 w-20 rounded-sm bg-white/15 animate-pulse" />
+        <div class="h-2.5 w-10 rounded-sm bg-white/15 animate-pulse" />
+        <div class="h-2.5 w-16 rounded-sm bg-white/15 animate-pulse" />
         <div class="ml-auto h-2.5 w-10 rounded-sm bg-white/15 animate-pulse" />
       </div>
     </div>
@@ -381,15 +492,18 @@ onUnmounted(() => {
     <!-- Process list -->
     <div v-else class="flex flex-1 flex-col -mx-1 px-1 min-h-0">
       <!-- Header -->
-      <div class="flex shrink-0 items-center gap-2 rounded px-2 py-1 text-[11px] font-medium text-muted-foreground">
-        <button class="flex-[8] text-left hover:text-foreground transition-colors" @click="toggleSort('name')">
+      <div class="flex shrink-0 items-center gap-1.5 rounded px-2 py-1 text-[11px] font-medium text-muted-foreground">
+        <button class="flex-[7] text-left hover:text-foreground transition-colors" @click="toggleSort('name')">
           TOP {{ filtered.length }} {{ sortIcon('name') }}
         </button>
-        <button class="flex-[3] text-left whitespace-nowrap hover:text-foreground transition-colors" @click="toggleSort('cpu')">
+        <button class="flex-[2.6] text-left whitespace-nowrap hover:text-foreground transition-colors" @click="toggleSort('cpu')">
           CPU {{ sortIcon('cpu') }}
         </button>
-        <button class="flex-[4] text-left whitespace-nowrap hover:text-foreground transition-colors" @click="toggleSort('mem_mb')">
-          内存 {{ summary ? (summary.mem_total_mb / 1024).toFixed(1) : '—' }}G {{ sortIcon('mem_mb') }}
+        <button class="flex-[3.4] text-left whitespace-nowrap hover:text-foreground transition-colors" @click="toggleSort('mem_mb')">
+          内存 {{ sortIcon('mem_mb') }}
+        </button>
+        <button class="flex-[2.5] text-right whitespace-nowrap hover:text-foreground transition-colors" @click="toggleSort('disk_io')">
+          磁盘 {{ sortIcon('disk_io') }}
         </button>
         <div class="w-5" />
       </div>
@@ -400,9 +514,9 @@ onUnmounted(() => {
           <div
             v-for="p in filtered"
             :key="p.pid"
-            class="group flex items-center gap-2 rounded px-2 py-1 text-xs transition-colors hover:bg-muted/20"
+            class="group flex items-center gap-1.5 rounded px-2 py-1 text-xs transition-colors hover:bg-muted/20"
           >
-            <span class="flex-[8] flex items-center gap-1.5 truncate">
+            <span class="flex-[7] flex items-center gap-1.5 truncate">
               <img
                 v-if="p.exe_path && iconCache[p.exe_path]"
                 :src="iconCache[p.exe_path]"
@@ -411,11 +525,18 @@ onUnmounted(() => {
               />
               <span class="truncate text-foreground/90" :title="p.name">{{ p.name }}</span>
             </span>
-            <span :class="['flex-[3] text-left tabular-nums whitespace-nowrap', cpuTextColor(p.cpu)]">
+            <span :class="['flex-[2.6] text-left tabular-nums whitespace-nowrap', cpuTextColor(p.cpu)]">
               {{ Math.min(p.cpu, 999).toFixed(1) }}%
             </span>
-            <span :class="['flex-[4] text-left tabular-nums whitespace-nowrap', memTextColor(p.mem_pct)]">
-              {{ fmMem(p.mem_mb) }} <span class="text-[11px] text-muted-foreground">{{ fmPct(p.mem_pct) }}</span>
+            <span :class="['flex-[3.4] text-left tabular-nums whitespace-nowrap', memTextColor(p.mem_pct)]">
+              {{ fmMem(p.mem_mb) }} <span class="text-[10px] text-muted-foreground">{{ fmPct(p.mem_pct) }}</span>
+            </span>
+            <span
+              class="flex-[2.5] text-right tabular-nums whitespace-nowrap text-[11px]"
+              :class="p.disk_io > 0 ? diskIoTextColor(p.disk_io) : 'text-muted-foreground/60'"
+              :title="p.disk_io > 0 ? `读 ${speedParts(p.disk_read_bps ?? 0).value} ${speedParts(p.disk_read_bps ?? 0).unit} / 写 ${speedParts(p.disk_write_bps ?? 0).value} ${speedParts(p.disk_write_bps ?? 0).unit}` : '无磁盘读写'"
+            >
+              {{ fmProcIo(p.disk_io) }}
             </span>
             <div v-if="!killingPids[p.pid]" class="flex w-5 shrink-0 items-center justify-center">
               <Transition name="btn-swap" mode="out-in">
@@ -431,7 +552,7 @@ onUnmounted(() => {
                 <button
                   v-else
                   key="confirm"
-                   class="flex h-4 w-4 cursor-pointer items-center justify-center rounded-full bg-destructive text-[11px] font-bold leading-none text-destructive-foreground opacity-100 transition-all hover:bg-destructive/90 focus-visible:opacity-100"
+                  class="flex h-4 w-4 cursor-pointer items-center justify-center rounded-full bg-destructive text-[11px] font-bold leading-none text-destructive-foreground opacity-100 transition-all hover:bg-destructive/90 focus-visible:opacity-100"
                   title="再次点击确认终止"
                   @click="handleKill(p)"
                 >
