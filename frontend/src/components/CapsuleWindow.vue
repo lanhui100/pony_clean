@@ -79,7 +79,7 @@ async function handleTrimMemory() {
   try {
     const res = await trimMemory()
     const freed = Math.max(0, Math.round(res.freed_mb))
-    trimFeedback.value = freed > 0 ? `-${freed}MB` : '已整理'
+    trimFeedback.value = freed > 0 ? `已释放 ${freed} MB` : '已加速'
   } catch {
     trimFeedback.value = '失败'
   } finally {
@@ -159,11 +159,6 @@ onUnmounted(() => {
   border-radius: 9999px;
   cursor: grab;
   will-change: transform, width, height;
-  /* 纯透明画布内的 CSS 柔和投影（零 SetWindowRgn 裁切，全 DPI 抗锯齿） */
-  box-shadow:
-    0 8px 22px rgba(0, 0, 0, 0.46),
-    0 2px 6px rgba(0, 0, 0, 0.30),
-    0 0 14px rgba(214, 178, 122, 0.08);
 }
 
 .dynamic-island-pill:active {
@@ -171,14 +166,10 @@ onUnmounted(() => {
 }
 
 .dynamic-island-pill.alert-glow-warning {
-  box-shadow:
-    0 8px 24px rgba(0, 0, 0, 0.50),
-    0 0 18px rgba(245, 158, 11, 0.24);
+  box-shadow: 0 0 18px rgba(245, 158, 11, 0.22);
 }
 
 .dynamic-island-pill.alert-glow-critical {
-  box-shadow:
-    0 8px 24px rgba(0, 0, 0, 0.52),
-    0 0 18px rgba(244, 63, 94, 0.28);
+  box-shadow: 0 0 18px rgba(244, 63, 94, 0.26);
 }
 </style>

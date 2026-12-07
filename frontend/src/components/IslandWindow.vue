@@ -176,7 +176,7 @@ onUnmounted(() => {
       <div class="glow glow-1" />
       <div class="glow glow-2" />
 
-      <!-- 内容主卡（460×560 Win11 Fluent 2 圆角布局） -->
+      <!-- 内容主卡（460×560 Win11 Fluent 2 全铺深色毛玻璃，由原生 DWMWCP_ROUND 抗锯齿裁剪） -->
       <div class="island-card">
         <div class="relative flex h-full w-full">
           <TitleBar
@@ -215,9 +215,9 @@ onUnmounted(() => {
   position: relative;
 }
 
-/* ─── Win11 Fluent 2 控制中心壳层（460×560，原生 DWMWCP_ROUND + Acrylic/Mica Alt） ───
-   Win11 22H2+ 由 Rust DWM 提供原生抗锯齿圆角、柔和阴影与系统级 Acrylic/Mica Alt；
-   Win10 降级路径由此处 12px CSS 圆角与轻薄暗色玻璃承接，避免重复叠加硬边框。 */
+/* ─── Win11 Fluent 2 控制中心壳层（460×560，全铺 border-radius: 0） ───
+   圆角完全交由 Win11 原生 DWMWCP_ROUND（8px）抗锯齿裁剪，彻底消除 8px 与 12px 之间的四角白边；
+   搭配原生深色 Acrylic 磨砂与柔和暖香槟环境光呈现通透高级的深色毛玻璃。 */
 .island-shell {
   position: absolute;
   inset: 0;
@@ -226,18 +226,17 @@ onUnmounted(() => {
   isolation: isolate;
   will-change: transform, opacity;
   transform-origin: top center;
-  border-radius: 12px;
+  border-radius: 0;
   overflow: hidden;
   background:
     linear-gradient(
-      140deg,
-      rgba(255, 255, 255, 0.05),
-      rgba(255, 255, 255, 0.015) 45%,
-      rgba(255, 255, 255, 0.03)
+      145deg,
+      rgba(255, 255, 255, 0.04),
+      rgba(255, 255, 255, 0.01) 46%,
+      rgba(255, 255, 255, 0.025)
     ),
-    radial-gradient(circle at 16% 10%, rgba(214, 178, 122, 0.09), transparent 36%),
-    radial-gradient(circle at 86% 16%, rgba(214, 178, 122, 0.05), transparent 28%);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09);
+    radial-gradient(circle at 16% 10%, rgba(214, 178, 122, 0.11), transparent 38%),
+    radial-gradient(circle at 86% 16%, rgba(214, 178, 122, 0.06), transparent 30%);
 }
 
 .glow {
@@ -245,33 +244,33 @@ onUnmounted(() => {
   border-radius: 9999px;
   pointer-events: none;
   z-index: 0;
-  filter: blur(44px);
+  filter: blur(48px);
 }
 
 .glow-1 {
-  width: 148px;
-  height: 148px;
-  left: 28px;
-  top: 12px;
-  background: rgba(214, 178, 122, 0.11);
+  width: 156px;
+  height: 156px;
+  left: 24px;
+  top: 10px;
+  background: rgba(214, 178, 122, 0.13);
 }
 
 .glow-2 {
-  width: 168px;
-  height: 168px;
-  right: 16px;
-  bottom: 24px;
-  background: rgba(196, 152, 102, 0.07);
+  width: 176px;
+  height: 176px;
+  right: 14px;
+  bottom: 20px;
+  background: rgba(196, 152, 102, 0.08);
 }
 
-/* 轻薄暗色遮罩，保证在原生 Acrylic/Mica 与 Win10 降级下均具高对比度可读性 */
+/* 通透深色毛玻璃层：无硬边框、无 CSS 圆角，保留极弱自然顶部高光 */
 .island-card {
   position: absolute;
   inset: 0;
   z-index: 1;
-  border-radius: 12px;
+  border-radius: 0;
   overflow: hidden;
-  background: rgba(17, 17, 20, 0.72);
-  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(16, 16, 20, 0.46);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 </style>

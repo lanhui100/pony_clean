@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import SpaceConfirmDialogs from '../components/SpaceConfirmDialogs.vue'
 import { formatBytes, fmtDate, fileName, truncatePath } from '../lib/format'
-import { ref, computed, watch, onUnmounted } from 'vue'
+import { ref, computed, watch } from 'vue'
 import {
-  ScanSearch, RefreshCw, X, Check, AlertCircle, ChevronRight, Loader2, Trash2, TriangleAlert, Zap,
+  ScanSearch, RefreshCw, X, Check, ChevronRight, Loader2, Trash2, TriangleAlert, Zap,
 } from 'lucide-vue-next'
 import { Button } from '../components/ui/button'
 import { Checkbox } from '../components/ui/checkbox'
@@ -88,9 +88,9 @@ const categoryLabels: Record<string, string> = {
   browser_cache: '浏览器缓存',
   system_cache: '系统缓存',
   logs: '日志与报告',
-  prefetch: 'Prefetch',
+  prefetch: '预读取缓存',
   recycle_bin: '回收站',
-  old_install: '旧系统安装',
+  old_install: '旧系统残留',
   app_cache: '应用缓存',
   dev_cache: '开发工具缓存',
 }
@@ -118,20 +118,15 @@ function groupItems(list: CleanItem[]): CategoryGroup[] {
   }))
 }
 
-/* ── Safe 级：分类行 + 一键清理 ── */
+/* ── 安全可清理项：分类行 + 一键清理 ── */
 
 const safeGroups = computed(() =>
   groupItems(items.value.filter((i) => i.level !== 'confirm')),
 )
 
-/** 勾选中的 Safe 分类（dev_cache 默认不勾选，consultant 裁决："Safe"≠"删了零成本"） */
 const selectedCategories = ref<Set<string>>(new Set())
-/** 默认勾选是否已初始化（避免用 size===0 判初始化与「取消全选」空集冲突） */
 let categoriesInitialized = false
 
-// 扫描完成后初始化分类默认勾选（除 dev_cache）。
-// immediate: true —— 切 tab 重挂载后 items 是模块级保留的，若状态已为 done，
-// 本实例的 selectedCategories 为空集，需立即按已有结果重建默认勾选（P1-2 修复）。
 watch(garbageState, (s) => {
   if (s === 'done' && !categoriesInitialized && safeGroups.value.length > 0) {
     selectedCategories.value = new Set(
@@ -154,13 +149,11 @@ function toggleAllCategories() {
   selectedCategories.value = allChecked ? new Set() : new Set(all)
 }
 
-/** 是否全部 Safe 分类已勾选（驱动标题行「全选/取消全选」文案） */
 const allSafeSelected = computed(() =>
   safeGroups.value.length > 0
   && safeGroups.value.every((g) => selectedCategories.value.has(g.category)),
 )
 
-/** 一键清理的待删路径 = 勾选分类中的全部 Safe 项 */
 const oneClickPaths = computed(() =>
   items.value
     .filter((i) => i.level !== 'confirm' && selectedCategories.value.has(i.category))
@@ -173,17 +166,11 @@ const safeTotalBytes = computed(() =>
     .reduce((sum, i) => sum + i.size_bytes, 0),
 )
 
-/* ── Confirm 级：折叠「高级」区 ── */
+/* ── 需手动确认的清理项（折叠区） ── */
 
-/* 高级区按「具体清理目标」（item.label = target 中文描述，如「旧驱动备份」）分组，
- * 不再复用一级分类名——消除同名分类在两区数值不同的混淆
- * （如旧版高级「浏览器缓存」实为 driver_store 旧驱动备份 2.9GB） */
 interface ConfirmGroup {
-  /** 分组键：label（目标中文描述），无 label 时回退 category */
   key: string
-  /** 行标签：目标中文描述 */
   label: string
-  /** 所属分类（分组内首项），供圆点取色 */
   category: string
   color: string
   items: CleanItem[]
@@ -232,8 +219,6 @@ function toggleConfirmGroup(key: string) {
   selectedConfirmPaths.value = next
 }
 
-/* 组名点击 = 折叠/展开明细（叶子文件可能成百上千，默认全部收起）；
- * 全选只由组行 checkbox 承担，两个交互分离 */
 const expandedConfirmGroups = ref(new Set<string>())
 
 function toggleConfirmGroupExpanded(key: string) {
@@ -245,12 +230,11 @@ function toggleConfirmGroupExpanded(key: string) {
 
 const selectedConfirmCount = computed(() => selectedConfirmPaths.value.size)
 
-/** Confirm 级项目总数（折叠头未勾选时显示） */
 const confirmTotalCount = computed(() =>
   confirmGroups.value.reduce((n, g) => n + g.items.length, 0),
 )
 
-/* ── 清理确认弹窗（Safe 一键 / Confirm 高级共用） ── */
+/* ── 清理确认弹窗 ── */
 
 const showConfirmDialog = ref(false)
 const pendingClean = ref<Set<string> | null>(null)
@@ -272,8 +256,6 @@ const dialogHasConfirm = computed(() =>
 )
 
 function handleOneClickClean() {
-  // 删除进行中禁止再次发起（items 在 executeClean 完成前仍含待删路径，
-  // 仅靠 disabled 不够，防其他入口/竞态重复触发 execute_clean）
   if (garbageState.value === 'deleting') return
   if (oneClickPaths.value.length === 0) return
   pendingClean.value = new Set(oneClickPaths.value)
@@ -297,7 +279,6 @@ async function confirmClean() {
   const paths = pendingClean.value ? Array.from(pendingClean.value) : []
   pendingClean.value = null
   if (paths.length === 0) return
-  // items 过滤已在 useCleaner.executeClean 内完成（置 done 前），此处只清选中态
   await executeClean(paths)
   selectedConfirmPaths.value = new Set()
   if (items.value.length === 0) {
@@ -310,7 +291,6 @@ async function confirmClean() {
 
 const showRecycleDialog = ref(false)
 const recycleMsg = ref('')
-/** 清空回收站原始错误信息（toast 复制按钮使用） */
 const rawRecycleError = ref('')
 
 async function confirmRecycleBin() {
@@ -357,7 +337,6 @@ const KIND_LABELS: Record<string, string> = {
 const largeSelected = ref(new Set<string>())
 const deletingLarge = ref(false)
 const deleteMsg = ref('')
-/** 删除大文件原始错误信息（toast 复制按钮使用） */
 const rawDeleteError = ref('')
 
 function toggleLargeSelect(path: string) {
@@ -377,8 +356,6 @@ const largeAllSelected = computed(() => {
   const safe = largeFiles.value.filter((f) => f.level !== 'confirm')
   return safe.length > 0 && safe.every((f) => largeSelected.value.has(f.path))
 })
-
-/* ── 大文件删除：统一一次确认弹窗（废除 3 秒双点） ── */
 
 const pendingLargeFiles = ref<LargeFile[] | null>(null)
 
@@ -422,7 +399,6 @@ const maxDirSize = computed(() => {
   return top ? top.size_bytes : 1
 })
 
-/** 空间分析折叠头摘要：大文件数量与合计体积（收起时也不黑盒） */
 const largeSummary = computed(() => {
   if (diskState.value !== 'done' || largeFiles.value.length === 0) return ''
   const total = largeFiles.value.reduce((s, f) => s + f.size_bytes, 0)
@@ -432,14 +408,12 @@ const largeSummary = computed(() => {
 /* ═══════════ 统一扫描编排 ═══════════ */
 
 function startAllScan() {
-  // 重置区块选择
   selectedCategories.value = new Set()
   categoriesInitialized = false
   selectedConfirmPaths.value = new Set()
   largeSelected.value = new Set()
   pendingClean.value = null
   pendingLargeFiles.value = null
-  // 并行启动：垃圾扫描（cleaner）+ 用户目录合并扫描（大文件 + 目录占用，单遍历）
   startScan()
   startUserScan()
 }
@@ -449,20 +423,17 @@ function cancelAll() {
   cancelDisk()
 }
 
-/** 任一扫描/清理进行中（驱动胶囊状态） */
 const isBusy = computed(() =>
   garbageState.value === 'scanning'
   || garbageState.value === 'deleting'
   || diskState.value === 'scanning',
 )
 
-/** 任一扫描进行中（顶部按钮 → 取消） */
 const anyScanning = computed(() =>
   garbageState.value === 'scanning'
   || diskState.value === 'scanning',
 )
 
-/** 任一区块已有结果（顶部按钮 → 刷新/重试） */
 const hasAnyResult = computed(() =>
   garbageState.value === 'done' || garbageState.value === 'error' || garbageState.value === 'cancelled'
   || diskState.value === 'done' || diskState.value === 'error',
@@ -480,8 +451,6 @@ function statusDot(state: string) {
   return 'bg-white/20'
 }
 
-/* ═══════════ 工具函数 ═══════════ */
-
 const cleanToastMsg = computed(() => {
   const r = deleteResult.value
   if (!r) return ''
@@ -491,92 +460,92 @@ const cleanToastMsg = computed(() => {
   if (r.failed > 0) s += `，${r.failed} 项失败`
   return s
 })
-
 </script>
 
 <template>
-  <div class="relative flex h-full flex-col overflow-hidden">
-    <!-- ═══ 顶部：磁盘概况 + 统一扫描控制（无背景框） ═══ -->
-    <div class="shrink-0 px-1 pt-3">
-      <div class="flex items-center gap-2">
+  <div class="relative flex h-full flex-col gap-2.5 overflow-hidden px-1 py-1.5">
+    <!-- ═══ 顶部：磁盘概况主卡 + 清晰主操作「开始扫描」 ═══ -->
+    <div
+      class="shrink-0 rounded-2xl bg-white/[0.045] p-3.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
+    >
+      <div class="flex items-center gap-3">
         <div class="min-w-0 flex-1">
           <div class="flex items-baseline gap-1.5">
             <span class="text-xl font-bold tabular-nums leading-none" :class="diskTextColor(diskPct)">
-              {{ diskPct.toFixed(0) }}
+              {{ diskPct.toFixed(0) }}%
             </span>
-            <span class="text-[10px] text-muted-foreground">% 已用</span>
-            <span class="ml-auto text-[10px] tabular-nums text-muted-foreground">
+            <span class="text-[11px] text-muted-foreground/80">系统盘已用</span>
+            <span class="ml-auto text-[10px] tabular-nums text-muted-foreground/75">
               {{ summary?.disk_used_gb.toFixed(0) }}G / {{ summary?.disk_total_gb.toFixed(0) }}G
             </span>
           </div>
-          <div class="mt-1 h-1 overflow-hidden rounded-full bg-white/15">
+          <div class="mt-2 h-1.5 overflow-hidden rounded-full bg-white/10">
             <span
-              class="block h-full rounded-full transition-all"
+              class="block h-full rounded-full transition-all duration-300"
               :class="diskColor(diskPct)"
               :style="{ width: Math.min(diskPct, 100) + '%' }"
             />
           </div>
-          <div class="mt-1 flex items-center gap-2.5 text-[10px] text-muted-foreground">
-            <span class="inline-flex items-center gap-1">
+          <div class="mt-2 flex items-center gap-3 text-[10px] text-muted-foreground/80">
+            <span class="inline-flex items-center gap-1.5">
               <span class="h-1.5 w-1.5 rounded-full" :class="statusDot(garbageState)" />
-              垃圾
+              垃圾清理
             </span>
-            <span class="inline-flex items-center gap-1">
+            <span class="inline-flex items-center gap-1.5">
               <span class="h-1.5 w-1.5 rounded-full" :class="statusDot(diskState)" />
-              空间分析
-            </span>
-            <span v-if="anyScanning" class="ml-auto inline-flex items-center gap-1 text-primary">
-              <Loader2 class="h-3 w-3 animate-spin" />
-              扫描中
+              大文件分析
             </span>
           </div>
         </div>
-        <!-- 统一扫描/刷新/取消按钮（极简：仅图标，hover 才显示背景，SPEC-029） -->
-        <Button
+
+        <!-- 主操作按钮：开始扫描 / 重新扫描 / 取消 -->
+        <button
           v-if="anyScanning"
-          size="icon-sm"
-          variant="ghost"
-          title="取消扫描"
-          aria-label="取消扫描"
+          type="button"
+          class="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl bg-white/[0.08] px-3 text-xs font-medium text-foreground/90 transition-colors hover:bg-white/[0.14]"
           @click="cancelAll"
         >
           <X class="h-3.5 w-3.5" />
-        </Button>
-        <Button
+          <span>取消</span>
+        </button>
+        <button
           v-else-if="garbageState === 'deleting'"
-          size="icon-sm"
-          variant="ghost"
+          type="button"
           disabled
-          title="清理中"
-          aria-label="清理中"
+          class="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl bg-primary/20 px-3 text-xs font-medium text-primary opacity-75"
         >
           <Loader2 class="h-3.5 w-3.5 animate-spin" />
-        </Button>
-        <Button
+          <span>清理中</span>
+        </button>
+        <button
           v-else
-          size="icon-sm"
-          variant="ghost"
-          :title="hasAnyResult ? '重新扫描' : '开始扫描'"
-          :aria-label="hasAnyResult ? '重新扫描' : '开始扫描'"
+          type="button"
+          class="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold shadow-sm transition-all active:scale-[0.98]"
+          :class="hasAnyResult
+            ? 'bg-white/[0.08] text-foreground hover:bg-white/[0.14]'
+            : 'bg-primary text-primary-foreground hover:bg-primary/90'"
           @click="startAllScan"
         >
           <RefreshCw v-if="hasAnyResult" class="h-3.5 w-3.5" />
           <ScanSearch v-else class="h-3.5 w-3.5" />
-        </Button>
+          <span>{{ hasAnyResult ? '重新扫描' : '开始扫描' }}</span>
+        </button>
       </div>
     </div>
 
-    <!-- ═══ 区块（无背景框，超出隐藏滚动条） ═══ -->
-    <ScrollArea class="scrollbar-none mt-5 flex-1">
-      <div class="space-y-8 px-1 pb-2">
-        <!-- ─── 区块 1：垃圾清理（总 → 分 → 动：结论先行，明细居中，操作收尾） ─── -->
-        <div>
-          <!-- 标题行：区块标题 + 全选（操作贴近语境，不再沉到列表底部） -->
-          <div class="flex h-5 items-center justify-between">
-            <h3 class="text-[11px] font-semibold text-foreground/85">垃圾清理</h3>
+    <!-- ═══ 主内容滚动区：柔和毛玻璃卡片分组 ═══ -->
+    <ScrollArea class="scrollbar-none flex-1">
+      <div class="space-y-2.5 pb-2">
+        <!-- ─── 卡片 1：垃圾清理 ─── -->
+        <section
+          class="rounded-2xl bg-white/[0.045] p-3.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
+        >
+          <div class="flex items-center justify-between">
+            <h3 class="text-xs font-semibold text-foreground/95">可清理垃圾</h3>
             <button
               v-if="garbageState === 'done' && safeGroups.length > 0"
-              class="text-[10px] text-primary hover:underline"
+              type="button"
+              class="text-[11px] font-medium text-primary/90 transition-colors hover:text-primary"
               @click="toggleAllCategories"
             >
               {{ allSafeSelected ? '取消全选' : '全选' }}
@@ -584,112 +553,125 @@ const cleanToastMsg = computed(() => {
           </div>
 
           <!-- 扫描中 -->
-          <div v-if="garbageState === 'scanning'" class="flex items-center gap-1.5 py-1.5">
-            <Loader2 class="h-3 w-3 shrink-0 animate-spin text-primary" />
-            <span class="text-[10px] text-muted-foreground">正在分析垃圾文件（<span class="tabular-nums">{{ scanned }}</span>）</span>
-            <span class="min-w-0 flex-1 truncate text-right text-[10px] text-muted-foreground/50">
+          <div v-if="garbageState === 'scanning'" class="mt-2.5 flex items-center gap-2 py-1">
+            <Loader2 class="h-3.5 w-3.5 shrink-0 animate-spin text-primary" />
+            <span class="text-[11px] text-muted-foreground">
+              正在扫描垃圾文件（<span class="tabular-nums">{{ scanned }}</span>）
+            </span>
+            <span class="min-w-0 flex-1 truncate text-right text-[10px] text-muted-foreground/55">
               {{ currentFile }}
             </span>
           </div>
 
-          <!-- 清理中：进度数字保留；转圈由右上角忙碌指示承担（全页唯一 loading，
-               避免同页两个「清理中」spinner 重复） -->
-          <div v-else-if="garbageState === 'deleting'" class="flex items-center gap-1.5 py-1.5">
-            <span class="text-[10px] text-muted-foreground">
-              清理中 {{ deleteProgress.done }}/{{ deleteProgress.total || '…' }}
+          <!-- 清理中 -->
+          <div v-else-if="garbageState === 'deleting'" class="mt-2.5 flex items-center gap-2 py-1">
+            <span class="text-[11px] text-muted-foreground">
+              正在清理 {{ deleteProgress.done }} / {{ deleteProgress.total || '…' }}
             </span>
           </div>
 
-          <!-- 错误（详情在 toast 展示） -->
-          <p v-else-if="garbageState === 'error'" class="py-1.5 text-[10px] text-muted-foreground">
-            扫描失败，请重新扫描
+          <!-- 错误 -->
+          <p v-else-if="garbageState === 'error'" class="mt-2 py-1 text-[11px] text-muted-foreground">
+            扫描失败，请点击上方重新扫描
           </p>
 
           <!-- 已取消 -->
-          <p v-else-if="garbageState === 'cancelled'" class="py-1.5 text-[10px] text-muted-foreground">
+          <p v-else-if="garbageState === 'cancelled'" class="mt-2 py-1 text-[11px] text-muted-foreground">
             扫描已取消
           </p>
 
           <!-- 完成（空） -->
-          <div v-else-if="garbageState === 'done' && items.length === 0" class="flex items-center gap-1.5 py-1.5 text-[10px] text-muted-foreground">
-            <Check class="h-3 w-3 text-success" />
-            {{ justCleaned ? '已清理完毕，点击右上角重新扫描查看剩余空间' : '没有发现可清理垃圾' }}
+          <div
+            v-else-if="garbageState === 'done' && items.length === 0"
+            class="mt-2.5 flex items-center gap-1.5 py-1 text-[11px] text-muted-foreground"
+          >
+            <Check class="h-3.5 w-3.5 text-success" />
+            <span>{{ justCleaned ? '已清理完毕，空间清爽如新' : '很干净，暂未发现可清理垃圾' }}</span>
           </div>
 
-          <!-- 完成（有结果）：结论行 → 分类明细 → 高级折叠区
-               （SPEC-029：高级菜单在一键清理按钮上方） -->
+          <!-- 完成（有结果） -->
           <template v-else-if="garbageState === 'done' && items.length > 0">
             <template v-if="safeGroups.length > 0">
-              <!-- 结论行：可释放体积为区块视觉锚点（15px，介于页面级 20px 与标题 11px 之间） -->
-              <div class="mt-1.5 flex items-baseline gap-1.5">
-                <span class="text-[10px] text-muted-foreground">可释放</span>
-                <span class="text-[15px] font-bold leading-none tabular-nums text-foreground">{{ formatBytes(safeTotalBytes) }}</span>
-                <span v-if="skippedSmall > 0" class="ml-auto text-[9px] text-muted-foreground/50">
-                  已忽略 {{ skippedSmall }} 个小文件
+              <div class="mt-2.5 flex items-baseline gap-2">
+                <span class="text-[11px] text-muted-foreground/80">可安全释放</span>
+                <span class="text-lg font-bold leading-none tabular-nums text-foreground">
+                  {{ formatBytes(safeTotalBytes) }}
+                </span>
+                <span v-if="skippedSmall > 0" class="ml-auto text-[10px] text-muted-foreground/55">
+                  已忽略 {{ skippedSmall }} 个极小文件
                 </span>
               </div>
-              <!-- 枚举受限提示：部分目录扫描时读取失败，结果可能偏少（漏扫可见化） -->
+
               <div
                 v-if="enumWarningTargets.size > 0"
-                class="mt-1 rounded bg-warning/10 px-2 py-1 text-[9px] text-warning"
-                :title="`枚举受限目标：${[...enumWarningTargets].join('、')}`"
+                class="mt-2 rounded-xl bg-warning/12 px-2.5 py-1.5 text-[10px] text-warning"
+                :title="`部分受限目录：${[...enumWarningTargets].join('、')}`"
               >
-                {{ enumWarningTargets.size }} 个目录枚举受限，结果可能偏少
+                有 {{ enumWarningTargets.size }} 个系统目录权限受限，已自动跳过
               </div>
 
               <!-- 分类明细 -->
-              <div class="mt-1.5 space-y-0.5">
+              <div class="mt-2.5 space-y-0.5">
                 <div
                   v-for="group in safeGroups"
                   :key="group.category"
-                  class="flex cursor-pointer items-center gap-1.5 rounded px-1 py-1 text-[10px] transition-colors hover:bg-muted/20"
+                  class="flex cursor-pointer items-center gap-2 rounded-xl px-2 py-1.5 text-[11px] transition-colors hover:bg-white/[0.06]"
                   @click="toggleCategory(group.category)"
                 >
                   <Checkbox
                     :checked="selectedCategories.has(group.category)"
                     @click.stop="toggleCategory(group.category)"
                   />
-                  <span :class="['h-1.5 w-1.5 rounded-full shrink-0', group.color]" />
-                  <span class="flex-1" :title="group.category === 'dev_cache' ? '清理后需重新下载依赖，默认不勾选' : undefined">{{ group.label }}</span>
-                  <span class="tabular-nums text-muted-foreground">{{ formatBytes(group.totalBytes) }}</span>
+                  <span :class="['h-2 w-2 shrink-0 rounded-full', group.color]" />
+                  <span
+                    class="flex-1 text-foreground/90"
+                    :title="group.category === 'dev_cache' ? '清理后需重新下载依赖，默认不勾选' : undefined"
+                  >
+                    {{ group.label }}
+                  </span>
+                  <span class="tabular-nums text-muted-foreground/85">{{ formatBytes(group.totalBytes) }}</span>
                 </div>
               </div>
             </template>
-            <!-- Safe 项已清空 -->
-            <div v-else class="flex items-center gap-1.5 py-1.5 text-[10px] text-muted-foreground">
-              <Check class="h-3 w-3 text-success" />
-              安全项已清理完毕，点击右上角重新扫描查看剩余空间
+
+            <div v-else class="mt-2.5 flex items-center gap-1.5 py-1 text-[11px] text-muted-foreground">
+              <Check class="h-3.5 w-3.5 text-success" />
+              <span>常规安全项已全部清理</span>
             </div>
 
-            <!-- ── 「高级」折叠区：Confirm 级项目
-                 轻背景表面保持入口可辨识（SPEC-029），内容缩进 + 左引导线体现从属层级；
-                 折叠头常显「已选 N / 共 M 项」，收起不黑盒 -->
+            <!-- 需手动确认的项目（柔和折叠区） -->
             <Collapsible
               v-if="confirmGroups.length > 0"
               v-slot="{ open }"
               :open="advancedOpen"
               @update:open="(v) => { advancedOpen = v }"
-              class="mt-1.5"
+              class="mt-2.5"
             >
-              <div class="overflow-hidden rounded-md bg-white/[0.03]">
-                <CollapsibleTrigger class="flex w-full items-center gap-1.5 px-1.5 py-1 text-[10px] font-medium text-muted-foreground transition-colors hover:bg-muted/20">
+              <div class="overflow-hidden rounded-xl bg-white/[0.035]">
+                <CollapsibleTrigger
+                  class="flex w-full items-center gap-1.5 px-2.5 py-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-white/[0.05] hover:text-foreground/90"
+                >
                   <ChevronRight
-                    class="h-3 w-3 shrink-0 transition-transform duration-200"
+                    class="h-3.5 w-3.5 shrink-0 transition-transform duration-200"
                     :class="open ? 'rotate-90' : ''"
                   />
                   <TriangleAlert class="h-3 w-3 shrink-0 text-warning" />
-                  <span class="flex-1 text-left">高级 · 需谨慎确认的项目</span>
-                  <span v-if="selectedConfirmCount > 0" class="tabular-nums text-warning">已选 {{ selectedConfirmCount }}</span>
-                  <span v-else class="tabular-nums">{{ confirmTotalCount }} 项</span>
+                  <span class="flex-1 text-left">需手动确认的清理项</span>
+                  <span v-if="selectedConfirmCount > 0" class="tabular-nums text-warning">
+                    已选 {{ selectedConfirmCount }}
+                  </span>
+                  <span v-else class="tabular-nums text-muted-foreground/75">
+                    {{ confirmTotalCount }} 项
+                  </span>
                 </CollapsibleTrigger>
                 <CollapsibleContent>
-                  <div class="ml-2 space-y-0.5 border-l border-white/[0.08] pb-1 pl-2 pr-1.5">
-                    <p class="py-0.5 text-[9px] text-muted-foreground/60">
-                      点击名称展开/收起明细，勾选框全选该组；需谨慎确认，默认不清理
+                  <div class="space-y-1 px-2.5 pb-2.5">
+                    <p class="py-0.5 text-[10px] text-muted-foreground/65">
+                      默认不自动清理；点击名称可查看明细，勾选后再单独清理
                     </p>
                     <div v-for="group in confirmGroups" :key="group.key" class="py-px">
                       <div
-                        class="flex cursor-pointer items-center gap-1.5 rounded px-1 py-1 text-[10px] hover:bg-muted/20"
+                        class="flex cursor-pointer items-center gap-1.5 rounded-lg px-1.5 py-1.5 text-[11px] transition-colors hover:bg-white/[0.06]"
                         @click="toggleConfirmGroupExpanded(group.key)"
                       >
                         <ChevronRight
@@ -699,19 +681,25 @@ const cleanToastMsg = computed(() => {
                         <Checkbox
                           :checked="group.items.every(i => selectedConfirmPaths.has(i.path))"
                           :class="group.items.some(i => selectedConfirmPaths.has(i.path)) && !group.items.every(i => selectedConfirmPaths.has(i.path)) ? 'opacity-60' : ''"
-                          title="全选/取消全选该组"
+                          title="全选或取消全选该组"
                           @click.stop="toggleConfirmGroup(group.key)"
                         />
-                        <span :class="['h-1.5 w-1.5 rounded-full shrink-0', group.color]" />
-                        <span class="min-w-0 flex-1 truncate" :title="group.label">{{ group.label }}</span>
-                        <span class="shrink-0 tabular-nums text-muted-foreground/60">{{ group.items.length }} 项</span>
-                        <span class="shrink-0 tabular-nums text-muted-foreground">{{ formatBytes(group.totalBytes) }}</span>
+                        <span :class="['h-1.5 w-1.5 shrink-0 rounded-full', group.color]" />
+                        <span class="min-w-0 flex-1 truncate text-foreground/90" :title="group.label">
+                          {{ group.label }}
+                        </span>
+                        <span class="shrink-0 text-[10px] tabular-nums text-muted-foreground/65">
+                          {{ group.items.length }} 项
+                        </span>
+                        <span class="shrink-0 tabular-nums text-muted-foreground/85">
+                          {{ formatBytes(group.totalBytes) }}
+                        </span>
                       </div>
                       <template v-if="expandedConfirmGroups.has(group.key)">
                         <div
                           v-for="item in group.items"
                           :key="item.path"
-                          class="flex cursor-pointer items-center gap-1.5 px-6 py-1 text-[10px] transition-colors hover:bg-muted/15"
+                          class="flex cursor-pointer items-center gap-1.5 rounded-lg py-1 pl-7 pr-2 text-[10px] transition-colors hover:bg-white/[0.05]"
                           @click="toggleConfirmItem(item.path)"
                         >
                           <Checkbox
@@ -719,7 +707,7 @@ const cleanToastMsg = computed(() => {
                             @click.stop="toggleConfirmItem(item.path)"
                           />
                           <span class="flex-1 truncate text-muted-foreground">{{ truncatePath(item.path, 30) }}</span>
-                          <span class="shrink-0 tabular-nums text-foreground/70">{{ formatBytes(item.size_bytes) }}</span>
+                          <span class="shrink-0 tabular-nums text-foreground/75">{{ formatBytes(item.size_bytes) }}</span>
                         </div>
                       </template>
                     </div>
@@ -727,7 +715,7 @@ const cleanToastMsg = computed(() => {
                       <Button
                         size="sm"
                         variant="destructive-ghost"
-                        class="h-6 px-2"
+                        class="h-7 rounded-lg px-2.5 text-[11px]"
                         :disabled="selectedConfirmCount === 0"
                         @click="handleAdvancedClean"
                       >
@@ -742,128 +730,141 @@ const cleanToastMsg = computed(() => {
           </template>
 
           <!-- 空闲占位 -->
-          <p v-else class="py-1.5 text-[10px] text-muted-foreground/70">
-            点击右上角扫描，开始分析垃圾文件与空间占用
+          <p v-else class="mt-2 py-1 text-[11px] text-muted-foreground/75">
+            点击上方「开始扫描」，快速查找系统缓存与临时垃圾
           </p>
 
-          <!-- 主操作行：一键清理 + 清空回收站（紧凑化：h-7 与面板 icon-sm 同高，
-               主次层级 = soft 微底 / ghost 悬浮显底，避免在结果卡片中过于突兀） -->
-          <div class="mt-2.5 flex items-stretch gap-1.5">
-            <Button
-              class="h-7 flex-1 px-3 text-[11px]"
-              size="sm"
-              variant="soft"
+          <!-- 主操作行：一键清理 + 清空回收站 -->
+          <div class="mt-3 flex items-stretch gap-2">
+            <button
+              type="button"
+              class="inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-xl bg-primary px-3 text-xs font-semibold text-primary-foreground shadow-sm transition-all hover:bg-primary/90 active:scale-[0.98] disabled:opacity-40"
               :disabled="garbageState === 'deleting' || oneClickPaths.length === 0"
               @click="handleOneClickClean"
             >
-              <Zap class="h-3 w-3" />
-              <span class="ml-1">一键清理</span>
-            </Button>
-            <Button
-              class="h-7 flex-1 px-3 text-[11px]"
-              size="sm"
-              variant="ghost"
+              <Zap class="h-3.5 w-3.5" />
+              <span>一键清理</span>
+            </button>
+            <button
+              type="button"
+              class="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-white/[0.06] px-3 text-[11px] font-medium text-foreground/85 transition-colors hover:bg-white/[0.11] disabled:opacity-40"
               :disabled="garbageState === 'scanning' || garbageState === 'deleting'"
-              title="清空回收站（需确认）"
+              title="清空系统回收站"
               @click="showRecycleDialog = true"
             >
-              <Trash2 class="h-3 w-3" />
-              <span class="ml-1">清空回收站</span>
-            </Button>
+              <Trash2 class="h-3.5 w-3.5" />
+              <span>清空回收站</span>
+            </button>
           </div>
-        </div>
+        </section>
 
-        <!-- ─── 区块 2：空间分析（折叠头常显结果摘要，收起不黑盒；内容随 chevron 缩进） ─── -->
-        <div>
+        <!-- ─── 卡片 2：大文件与目录占用 ─── -->
+        <section
+          class="rounded-2xl bg-white/[0.045] p-3.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
+        >
           <Collapsible v-slot="{ open }" :open="analysisOpen" @update:open="(v) => { analysisOpen = v }">
             <CollapsibleTrigger class="flex w-full items-center gap-1.5">
               <ChevronRight
-                class="h-3 w-3 shrink-0 text-muted-foreground transition-transform duration-200"
+                class="h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform duration-200"
                 :class="open ? 'rotate-90' : ''"
               />
-              <h3 class="text-[11px] font-semibold text-foreground/85">空间分析</h3>
-              <span v-if="diskState === 'scanning'" class="flex items-center gap-1 text-[10px] text-muted-foreground">
-                <Loader2 class="h-3 w-3 animate-spin text-primary" />
+              <h3 class="text-xs font-semibold text-foreground/95">大文件与目录占用</h3>
+              <span v-if="diskState === 'scanning'" class="ml-auto flex items-center gap-1 text-[10px] text-primary">
+                <Loader2 class="h-3 w-3 animate-spin" />
                 分析中
               </span>
-              <span v-else-if="largeSummary" class="min-w-0 flex-1 truncate text-left text-[9px] text-muted-foreground/60">
+              <span v-else-if="largeSummary" class="ml-auto truncate text-right text-[10px] text-muted-foreground/75">
                 {{ largeSummary }}
               </span>
-              <span v-else class="text-[9px] text-muted-foreground/50">
-                大文件 · 目录占用
+              <span v-else class="ml-auto text-[10px] text-muted-foreground/60">
+                点击展开
               </span>
             </CollapsibleTrigger>
 
             <CollapsibleContent>
-              <div class="space-y-0.5 pl-[18px]">
+              <div class="mt-2.5 space-y-2">
                 <!-- 扫描中 -->
                 <div v-if="diskState === 'scanning'" class="flex items-center gap-1.5 py-1">
-                  <span class="text-[10px] text-muted-foreground">已扫描 <span class="tabular-nums">{{ diskScanned }}</span> 个文件</span>
-                  <span class="min-w-0 flex-1 truncate text-right text-[10px] text-muted-foreground/50">{{ diskCurrent }}</span>
+                  <span class="text-[11px] text-muted-foreground">
+                    已扫描 <span class="tabular-nums">{{ diskScanned }}</span> 个文件
+                  </span>
+                  <span class="min-w-0 flex-1 truncate text-right text-[10px] text-muted-foreground/55">
+                    {{ diskCurrent }}
+                  </span>
                 </div>
 
-                <!-- 错误（详情在 toast 展示） -->
-                <p v-else-if="diskState === 'error'" class="py-1 text-[10px] text-muted-foreground">
+                <!-- 错误 -->
+                <p v-else-if="diskState === 'error'" class="py-1 text-[11px] text-muted-foreground">
                   分析失败，请重新扫描
                 </p>
 
                 <!-- 大文件 -->
                 <template v-if="diskState === 'done' && largeFiles.length > 0">
-                  <div class="flex items-center justify-between pt-0.5">
-                    <span class="text-[10px] text-muted-foreground">
-                      共 {{ largeFiles.length }} 个
-                      <span v-if="largeSelected.size > 0" class="text-foreground/80">· 已选 {{ largeSelected.size }}</span>
+                  <div class="flex items-center justify-between">
+                    <span class="text-[11px] text-muted-foreground">
+                      共 {{ largeFiles.length }} 个大文件
+                      <span v-if="largeSelected.size > 0" class="text-foreground/85">· 已选 {{ largeSelected.size }}</span>
                     </span>
-                    <button class="text-[10px] text-primary hover:underline" @click="toggleLargeAll">
+                    <button
+                      type="button"
+                      class="text-[11px] font-medium text-primary/90 hover:text-primary"
+                      @click="toggleLargeAll"
+                    >
                       {{ largeAllSelected ? '取消全选' : '全选' }}
                     </button>
                   </div>
 
-                  <div class="mt-1 space-y-0.5">
+                  <div class="space-y-0.5">
                     <div
                       v-for="f in largeFiles.slice(0, 20)"
                       :key="f.path"
-                      class="group flex cursor-pointer items-center gap-1.5 rounded px-1 py-1 transition-colors hover:bg-muted/20"
+                      class="group flex cursor-pointer items-center gap-2 rounded-xl px-2 py-1.5 transition-colors hover:bg-white/[0.06]"
                       @click="toggleLargeSelect(f.path)"
                     >
                       <span
-                        class="h-1.5 w-1.5 shrink-0 rounded-full"
+                        class="h-2 w-2 shrink-0 rounded-full"
                         :class="largeSelected.has(f.path) ? 'bg-primary' : KIND_COLORS[f.kind] || 'bg-cat-gray'"
                         :title="KIND_LABELS[f.kind] || f.kind"
                       />
                       <div class="min-w-0 flex-1">
-                        <p class="truncate text-[10px] text-foreground/90" :title="f.path">{{ fileName(f.path) }}</p>
-                        <p class="truncate text-[9px] text-muted-foreground/60">{{ truncatePath(f.path, 28) }} · {{ fmtDate(f.modified_secs) }}</p>
+                        <p class="truncate text-[11px] text-foreground/90" :title="f.path">{{ fileName(f.path) }}</p>
+                        <p class="truncate text-[10px] text-muted-foreground/60">
+                          {{ truncatePath(f.path, 28) }} · {{ fmtDate(f.modified_secs) }}
+                        </p>
                       </div>
-                      <span class="shrink-0 tabular-nums text-[10px] text-foreground/70">{{ formatBytes(f.size_bytes) }}</span>
+                      <span class="shrink-0 tabular-nums text-[11px] text-foreground/80">
+                        {{ formatBytes(f.size_bytes) }}
+                      </span>
                       <TriangleAlert
                         v-if="f.level === 'confirm'"
                         class="h-3 w-3 shrink-0 text-warning"
-                        title="安装包/程序文件或应用数据，删除前请确认"
+                        title="安装包或应用数据，删除前请确认"
                       />
                       <button
-                        class="flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground/60 opacity-50 transition-all group-hover:opacity-100 hover:bg-destructive/20 hover:text-destructive"
-                        title="删除"
+                        type="button"
+                        class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-muted-foreground/65 opacity-0 transition-all hover:bg-destructive/20 hover:text-destructive group-hover:opacity-100"
+                        title="删除此文件"
                         @click.stop="requestDeleteLarge([f])"
                       >
                         <Trash2 class="h-3 w-3" />
                       </button>
                     </div>
-                    <p v-if="largeFiles.length > 20" class="px-1 text-[9px] text-muted-foreground/50">
-                      仅展示最大的 20 个
+                    <p v-if="largeFiles.length > 20" class="px-2 text-[10px] text-muted-foreground/55">
+                      仅展示体积最大的前 20 个文件
                     </p>
                   </div>
 
-                  <!-- 底部栏 -->
-                  <div class="mt-1.5 flex items-center justify-between pt-1">
-                    <span v-if="deletingLarge" class="flex items-center gap-1 text-[10px] text-muted-foreground">
-                      <Loader2 class="h-3 w-3 animate-spin" /> 删除中...
+                  <div class="flex items-center justify-between pt-1">
+                    <span v-if="deletingLarge" class="flex items-center gap-1 text-[11px] text-muted-foreground">
+                      <Loader2 class="h-3 w-3 animate-spin" /> 删除中…
                     </span>
-                    <span v-else class="text-[9px] text-muted-foreground/50">勾选后统一删除，安装包类需确认</span>
+                    <span v-else class="text-[10px] text-muted-foreground/60">
+                      点击文件可勾选后批量删除
+                    </span>
                     <Button
                       size="sm"
                       variant="destructive-ghost"
-                      class="h-6 px-2"
+                      class="h-7 rounded-lg px-2.5 text-[11px]"
                       :disabled="largeSelected.size === 0 || deletingLarge"
                       @click="handleDeleteLargeSelected"
                     >
@@ -872,22 +873,22 @@ const cleanToastMsg = computed(() => {
                     </Button>
                   </div>
                 </template>
-                <p v-else-if="diskState === 'done' && largeFiles.length === 0" class="py-1 text-[10px] text-muted-foreground">
-                  未发现大文件
+                <p v-else-if="diskState === 'done' && largeFiles.length === 0" class="py-1 text-[11px] text-muted-foreground">
+                  未发现占用较大的单个文件
                 </p>
 
-                <!-- 目录占用（子小节标题与大文件区分） -->
-                <div v-if="diskState === 'done' && dirUsage.length > 0" class="mt-2 space-y-1 pt-1">
-                  <p class="text-[9px] font-medium text-muted-foreground/70">占用最多的目录</p>
-                  <div v-for="(d, i) in dirUsage.slice(0, 10)" :key="d.path">
-                    <div class="flex items-center justify-between gap-2 text-[10px]">
+                <!-- 目录占用 -->
+                <div v-if="diskState === 'done' && dirUsage.length > 0" class="space-y-1.5 pt-2">
+                  <p class="text-[10px] font-medium text-muted-foreground/75">占用最多的文件夹</p>
+                  <div v-for="(d, i) in dirUsage.slice(0, 10)" :key="d.path" class="space-y-1">
+                    <div class="flex items-center justify-between gap-2 text-[11px]">
                       <span class="truncate text-foreground/90" :title="d.path">{{ truncatePath(d.path, 28) }}</span>
-                      <span class="shrink-0 tabular-nums text-foreground/70">{{ formatBytes(d.size_bytes) }}</span>
+                      <span class="shrink-0 tabular-nums text-foreground/75">{{ formatBytes(d.size_bytes) }}</span>
                     </div>
-                    <div class="mt-0.5 h-0.5 overflow-hidden rounded-full bg-white/10">
+                    <div class="h-1 overflow-hidden rounded-full bg-white/10">
                       <div
                         class="h-full rounded-full transition-all"
-                        :class="i === 0 ? 'bg-destructive' : i < 3 ? 'bg-warning' : 'bg-primary/60'"
+                        :class="i === 0 ? 'bg-destructive' : i < 3 ? 'bg-warning' : 'bg-primary/65'"
                         :style="{ width: Math.max((d.size_bytes / maxDirSize) * 100, 2) + '%' }"
                       />
                     </div>
@@ -895,13 +896,13 @@ const cleanToastMsg = computed(() => {
                 </div>
 
                 <!-- 空闲 -->
-                <p v-if="diskState === 'idle'" class="py-1 text-[10px] text-muted-foreground/70">
-                  随扫描一并分析用户目录中的大文件与目录占用
+                <p v-if="diskState === 'idle'" class="py-1 text-[11px] text-muted-foreground/70">
+                  点击上方「开始扫描」时，会同步查找占用空间较大的文件与文件夹
                 </p>
               </div>
             </CollapsibleContent>
           </Collapsible>
-        </div>
+        </section>
       </div>
     </ScrollArea>
 
@@ -925,7 +926,7 @@ const cleanToastMsg = computed(() => {
       @confirm-recycle="confirmRecycleBin"
     />
 
-    <!-- ═══ 清空回收站结果 toast ═══ -->
+    <!-- 清空回收站结果 toast -->
     <Toast
       :show="!!recycleMsg"
       :message="recycleMsg"
@@ -934,7 +935,7 @@ const cleanToastMsg = computed(() => {
       @close="recycleMsg = ''"
     />
 
-    <!-- ═══ 删除大文件结果 toast ═══ -->
+    <!-- 删除大文件结果 toast -->
     <Toast
       :show="!!deleteMsg"
       :message="deleteMsg"
@@ -943,7 +944,7 @@ const cleanToastMsg = computed(() => {
       @close="deleteMsg = ''"
     />
 
-    <!-- ═══ 扫描失败 toast ═══ -->
+    <!-- 扫描失败 toast -->
     <Toast
       :show="garbageState === 'error' && !!errorMessage"
       :message="errorMessage || '扫描失败'"
@@ -952,7 +953,7 @@ const cleanToastMsg = computed(() => {
       @close="errorMessage = ''"
     />
 
-    <!-- ═══ 空间分析失败 toast ═══ -->
+    <!-- 空间分析失败 toast -->
     <Toast
       :show="diskState === 'error' && !!diskError"
       :message="diskError || '分析失败'"
@@ -961,7 +962,7 @@ const cleanToastMsg = computed(() => {
       @close="diskError = ''"
     />
 
-    <!-- ═══ 垃圾清理结果 toast ═══ -->
+    <!-- 垃圾清理结果 toast -->
     <Toast
       :show="!!deleteResult"
       :message="cleanToastMsg"

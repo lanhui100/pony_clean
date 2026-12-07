@@ -438,9 +438,39 @@ fn drift_detection_identifies_external_resets_and_ignores_not_applicable_builds(
 }
 
 #[test]
+fn no_non_admin_rule_targets_policies_hive() {
+    for rule in builtin_rules() {
+        let targets_policies = rule.targets.iter().any(|target| match target {
+            RuleTarget::Registry { subkey, .. } => subkey
+                .replace('/', "\\")
+                .to_ascii_lowercase()
+                .contains(r"software\policies\"),
+            _ => false,
+        });
+
+        if !rule.requires_admin {
+            assert!(
+                !targets_policies,
+                "免管理员规则 {} 不得包含 Software\\Policies\\ 目标",
+                rule.id
+            );
+        }
+
+        if targets_policies {
+            assert!(
+                rule.requires_admin && rule.scope == PrivilegeScope::AdminScope,
+                "包含 Software\\Policies\\ 目标的规则 {} 必须声明 requires_admin=true 且 scope=AdminScope",
+                rule.id
+            );
+        }
+    }
+}
+
+#[test]
 fn split_rules_by_scope_separates_user_and_admin_rules() {
     let ids = vec![
         "ads.lockscreen_tips".to_string(),
+        "ads.advertising_id".to_string(),
         "edge.sidebar_shopping".to_string(),
         "ai.disable_copilot".to_string(),
         "telemetry.disable_diagtrack_svc".to_string(),
@@ -450,12 +480,13 @@ fn split_rules_by_scope_separates_user_and_admin_rules() {
         user_ids,
         vec![
             "ads.lockscreen_tips".to_string(),
-            "edge.sidebar_shopping".to_string()
+            "ads.advertising_id".to_string()
         ]
     );
     assert_eq!(
         admin_ids,
         vec![
+            "edge.sidebar_shopping".to_string(),
             "ai.disable_copilot".to_string(),
             "telemetry.disable_diagtrack_svc".to_string()
         ]
