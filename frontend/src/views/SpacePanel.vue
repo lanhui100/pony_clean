@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import SpaceConfirmDialogs from '../components/SpaceConfirmDialogs.vue'
+import { formatBytes, fmtDate, fileName, truncatePath } from '../lib/format'
 import { ref, computed, watch, onUnmounted } from 'vue'
 import {
   ScanSearch, RefreshCw, X, Check, AlertCircle, ChevronRight, Loader2, Trash2, TriangleAlert, Zap,
@@ -480,14 +482,6 @@ function statusDot(state: string) {
 
 /* ═══════════ 工具函数 ═══════════ */
 
-function formatBytes(bytes: number): string {
-  if (bytes <= 0) return '0 B'
-  const units = ['B', 'KB', 'MB', 'GB']
-  const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), 3)
-  return `${(bytes / Math.pow(1024, i)).toFixed(1)} ${units[i]}`
-}
-
-/** 清理结果 toast 摘要文案 */
 const cleanToastMsg = computed(() => {
   const r = deleteResult.value
   if (!r) return ''
@@ -498,25 +492,6 @@ const cleanToastMsg = computed(() => {
   return s
 })
 
-function fmtDate(secs: number): string {
-  if (!secs) return '—'
-  const d = new Date(secs * 1000)
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-}
-
-function fileName(path: string): string {
-  const parts = path.split(/[\\/]/)
-  return parts[parts.length - 1] || path
-}
-
-function truncatePath(path: string, maxLen = 38): string {
-  if (path.length <= maxLen) return path
-  return '...' + path.slice(-(maxLen - 3))
-}
-
-/* ═══════════ 定时器清理 ═══════════ */
-
-onUnmounted(() => {})
 </script>
 
 <template>
@@ -930,116 +905,25 @@ onUnmounted(() => {})
       </div>
     </ScrollArea>
 
-    <!-- ═══ 清理确认弹窗（一键 / 高级共用） ═══ -->
-    <Transition name="overlay">
-      <div
-        v-if="showConfirmDialog"
-        class="absolute inset-0 z-20 flex items-center justify-center bg-background/80 backdrop-blur-sm"
-      >
-        <div class="mx-4 w-full max-w-xs rounded-lg border bg-card p-4 shadow-lg">
-          <h4 class="text-sm font-medium">确认清理</h4>
-
-          <div v-if="dialogBreakdown.length > 0" class="mt-3 space-y-1">
-            <div
-              v-for="group in dialogBreakdown"
-              :key="group.category"
-              class="flex items-center gap-2 text-[11px]"
-            >
-              <span :class="['h-2 w-2 rounded-full shrink-0', group.color]" />
-              <span class="text-muted-foreground">{{ group.label }}</span>
-              <span class="ml-auto text-foreground/80">{{ group.files }} 项</span>
-              <span class="tabular-nums text-foreground/80">{{ formatBytes(group.totalBytes) }}</span>
-            </div>
-          </div>
-
-          <div
-            v-if="dialogHasConfirm"
-            class="mt-3 flex items-center gap-1.5 rounded bg-warning/10 px-2 py-1.5 text-[11px] text-warning"
-          >
-            <AlertCircle class="h-3.5 w-3.5 shrink-0" />
-            <span>包含需谨慎确认的项目（如旧下载文件）</span>
-          </div>
-
-          <p class="mt-3 text-[11px] text-muted-foreground">
-            即将永久删除
-            <span class="font-medium text-foreground/80">{{ dialogCount }}</span> 项
-            (<span class="font-medium text-foreground/80">{{ formatBytes(dialogBytes) }}</span>)，
-            此操作不可撤销。
-          </p>
-
-          <div class="mt-4 flex justify-end gap-2">
-            <Button variant="outline" size="sm" @click="cancelConfirm">取消</Button>
-            <Button variant="destructive" size="sm" @click="confirmClean">确认删除</Button>
-          </div>
-        </div>
-      </div>
-    </Transition>
-
-    <!-- ═══ 大文件删除确认弹窗 ═══ -->
-    <Transition name="overlay">
-      <div
-        v-if="pendingLargeFiles"
-        class="absolute inset-0 z-20 flex items-center justify-center bg-background/80 backdrop-blur-sm"
-      >
-        <div class="mx-4 w-full max-w-xs rounded-lg border bg-card p-4 shadow-lg">
-          <h4 class="text-sm font-medium">确认删除大文件</h4>
-
-          <div class="mt-3 max-h-36 space-y-0.5 overflow-y-auto">
-            <div
-              v-for="f in pendingLargeFiles.slice(0, 5)"
-              :key="f.path"
-              class="flex items-center gap-2 text-[11px]"
-            >
-              <span :class="['h-2 w-2 rounded-full shrink-0', KIND_COLORS[f.kind] || 'bg-cat-gray']" />
-              <span class="truncate text-foreground/90" :title="f.path">{{ fileName(f.path) }}</span>
-              <span class="ml-auto shrink-0 tabular-nums text-muted-foreground">{{ formatBytes(f.size_bytes) }}</span>
-            </div>
-            <p v-if="pendingLargeFiles.length > 5" class="text-[10px] text-muted-foreground">
-              等 {{ pendingLargeFiles.length - 5 }} 项
-            </p>
-          </div>
-
-          <div
-            v-if="dialogLargeConfirmCount > 0"
-            class="mt-3 flex items-center gap-1.5 rounded bg-warning/10 px-2 py-1.5 text-[11px] text-warning"
-          >
-            <AlertCircle class="h-3.5 w-3.5 shrink-0" />
-            <span>{{ dialogLargeConfirmCount }} 项为安装包/程序或应用数据，可能是正在使用的程序</span>
-          </div>
-
-          <p class="mt-3 text-[11px] text-muted-foreground">
-            即将永久删除
-            <span class="font-medium text-foreground/80">{{ dialogLargeCount }}</span> 个文件
-            (<span class="font-medium text-foreground/80">{{ formatBytes(dialogLargeBytes) }}</span>)，
-            此操作不可撤销。
-          </p>
-
-          <div class="mt-4 flex justify-end gap-2">
-            <Button variant="outline" size="sm" @click="pendingLargeFiles = null">取消</Button>
-            <Button variant="destructive" size="sm" @click="confirmDeleteLarge">确认删除</Button>
-          </div>
-        </div>
-      </div>
-    </Transition>
-
-    <!-- ═══ 清空回收站确认弹窗 ═══ -->
-    <Transition name="overlay">
-      <div
-        v-if="showRecycleDialog"
-        class="absolute inset-0 z-20 flex items-center justify-center bg-background/80 backdrop-blur-sm"
-      >
-        <div class="mx-4 w-full max-w-xs rounded-lg border bg-card p-4 shadow-lg">
-          <h4 class="text-sm font-medium">清空回收站</h4>
-          <p class="mt-3 text-[11px] text-muted-foreground">
-            回收站中所有文件将被永久删除，此操作不可撤销。
-          </p>
-          <div class="mt-4 flex justify-end gap-2">
-            <Button variant="outline" size="sm" @click="showRecycleDialog = false">取消</Button>
-            <Button variant="destructive" size="sm" @click="confirmRecycleBin">确认清空</Button>
-          </div>
-        </div>
-      </div>
-    </Transition>
+    <SpaceConfirmDialogs
+      :show-confirm-dialog="showConfirmDialog"
+      :dialog-breakdown="dialogBreakdown"
+      :dialog-has-confirm="dialogHasConfirm"
+      :dialog-count="dialogCount"
+      :dialog-bytes="dialogBytes"
+      :pending-large-files="pendingLargeFiles"
+      :dialog-large-confirm-count="dialogLargeConfirmCount"
+      :dialog-large-count="dialogLargeCount"
+      :dialog-large-bytes="dialogLargeBytes"
+      :kind-colors="KIND_COLORS"
+      :show-recycle-dialog="showRecycleDialog"
+      @cancel-clean="cancelConfirm"
+      @confirm-clean="confirmClean"
+      @cancel-large="pendingLargeFiles = null"
+      @confirm-large="confirmDeleteLarge"
+      @cancel-recycle="showRecycleDialog = false"
+      @confirm-recycle="confirmRecycleBin"
+    />
 
     <!-- ═══ 清空回收站结果 toast ═══ -->
     <Toast
