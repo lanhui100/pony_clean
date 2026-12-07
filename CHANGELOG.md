@@ -8,6 +8,10 @@
 
 <!-- 合并新变更后在此按类型追加条目：- Added: / - Changed: / - Fixed: / - Removed: / - Security:（中文描述） -->
 
+## [0.6.1] - 2026-12-07
+
+<!-- 合并新变更后在此按类型追加条目：- Added: / - Changed: / - Fixed: / - Removed: / - Security:（中文描述） -->
+
 - Fixed: Win11 瘦身规则写入 `HKCU\Software\Policies\*` 时因权限不足报 `拒绝访问 (os error 5)` —— 将涉及 `Software\Policies\` 的规则统一归入管理员作用域（按需走单次 UAC 提权）并补充回归单测锁定该不变量
 - Fixed: 控制中心四角出现白色圆角漏边 —— 移除前端 `12px` 圆角与 Win11 原生 `DWMWCP_ROUND`（8px）错位叠加，先启用 `DWMWA_USE_IMMERSIVE_DARK_MODE` 再叠低透明暗色遮罩，呈现更通透的深色毛玻璃面板
 - Changed: 顶边灵动岛胶囊全面去除硬线框（改用无边框 + 极弱自然顶部反光边），一键加速图标升级为 `Zap`
