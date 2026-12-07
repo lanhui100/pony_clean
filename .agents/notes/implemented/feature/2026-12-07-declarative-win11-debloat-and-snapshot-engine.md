@@ -1,6 +1,6 @@
 # Agent Note: Declarative Win11 Debloat & Snapshot Rollback Engine
 
-Status: proposed
+Status: implemented
 
 ## Problem
 
@@ -8,7 +8,7 @@ PonyClean 当前的资源治理聚焦于“事后清理”（`cleaner` 磁盘垃
 
 社区成熟方案（如 `Raphire/Win11Debloat`、`ChrisTitusTech/winutil`）多以 PowerShell 脚本形态分发，若直接内置或调用 `.ps1` 脚本，会带来杀毒软件误报、黑盒不可观测、难以单元测试以及破坏 `pony_core` 纯 Rust 可审计架构的风险。
 
-## Proposal
+## Decision
 
 在 `crates/pony_core/src/` 下新建纯 Rust 声明式系统瘦身引擎 `debloat/`，并将前端 `StartupPanel` 升级为统一的「瘦身」面板（`OptimizePanel`），详细设计见 `docs/design/V2-REDESIGN-BLUEPRINT.md` 与 `04_SPECS/SPEC-038-Win11-Debloat-And-Resource-Governance.md`：
 
@@ -31,14 +31,16 @@ PonyClean 当前的资源治理聚焦于“事后清理”（`cleaner` 磁盘垃
 2. **让主程序默认以管理员权限（`requireAdministrator`）常驻运行**：可省去按需提权通道，但会引发每次开机 UAC 弹窗、UIPI 拖放隔离问题，并大幅扩大主进程与 WebView2 的攻击面；落选。
 3. **仅扩展注册表去广告，不纳入计划任务、服务与 UWP**：覆盖面过窄，无法真正治理 Win11 后台常驻资源占用，与用户“更好管理 Windows 系统资源”的核心目标存在差距；落选。
 
-## Acceptance criteria
+## Consequences
+
+### Acceptance & Verification
 
 - `pony_core::debloat` 零 Tauri 依赖，具备纯内存/mock 注册表与快照回滚单元测试，覆盖“不存在键→写入→还原后删除”、“存在键→修改→还原原值”、重复应用幂等性。
 - 任意受支持规则执行前必须先落盘快照，快照写入失败则中止变更；所有 Safe/Confirm 规则均可实测检测当前状态、应用生效并完整回滚。
 - 非管理员状态下 `HKCU` 级规则可直接执行，涉及 `HKLM`/SCM/Task Scheduler 的批次能通过单次 UAC 提权事务完成并准确回传逐项结果。
 - 漂移检测能识别被外部改回默认值的已启用规则并触发 UI 角标提示。
 
-## Risks
+### Known Risks & Mitigations
 
 - **Windows 11 大版本更新导致注册表键值或服务名失效**：缓解：规则清单内置最小/最大 OS Build 适用范围，检测阶段对未知或已废弃路径静默跳过并标记“当前系统不适用”，不强行写入。
 - **激进清理导致特定用户依赖功能受影响（如 Xbox 手柄或商店应用）**：缓解：所有涉及组件卸载或服务停用的规则强制归入 Confirm 级，默认不勾选，展示清晰副作用说明并保留一键还原入口。

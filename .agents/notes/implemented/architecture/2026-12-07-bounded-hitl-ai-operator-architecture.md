@@ -1,6 +1,6 @@
 # Agent Note: Bounded Human-in-the-Loop AI Operator Architecture
 
-Status: proposed
+Status: implemented
 
 ## Problem
 
@@ -8,7 +8,7 @@ Status: proposed
 
 另一方面，如果直接引入自由执行型 LLM Agent（赋予 Shell/PowerShell/任意文件删除权限），模型幻觉或恶意文件名引发的 Prompt Injection 可能导致误删用户数据或破坏系统稳定性，违背 PonyClean 长期坚持的安全红线（见 `crates/pony_core/src/cleaner/safety.rs` 与 `docs/DESIGN.md` ADR-004/ADR-008）。
 
-## Proposal
+## Decision
 
 引入独立、默认关闭的可选 AI 编排层（建议新建 `crates/pony_ai`，`pony_core` 保持纯离线零网络依赖），定位为**受控执行型操作员（Bounded HITL Operator）**，详细设计见 `docs/design/V2-REDESIGN-BLUEPRINT.md` 与 `04_SPECS/SPEC-040-Bounded-AI-Operator.md`：
 
@@ -30,7 +30,9 @@ Status: proposed
 2. **赋予模型受限 PowerShell / 注册表执行工具，仅靠 Prompt 约束与弹窗确认**：普通用户难以审阅复杂 PowerShell 脚本的真实副作用，且 Prompt 约束无法抵御幻觉与注入攻击，风险不可控；落选。
 3. **绑定单一云端厂商 SDK 或内置硬编码模型列表**：无法适配用户自建网关（如 OpenAI 兼容代理）与本地隐私模型（Ollama/LM Studio），且新模型上线即过时；落选。
 
-## Acceptance criteria
+## Consequences
+
+### Acceptance & Verification
 
 - `pony_core` 保持零 LLM/HTTP 依赖；未启用 AI 配置时应用启动、监控、清理、瘦身全部功能零退化。
 - 支持多 Provider Profile 管理、`/models` 拉取与手动模型输入、DPAPI 加密存储 API Key，以及连通性与 Tool Calling 探测。
@@ -38,7 +40,7 @@ Status: proposed
 - 任何 L1/L2 动作在未经前端显式 `approve(plan_id, selected_steps)` 前绝不触发系统写操作；确认执行后完整写入审计日志与可逆快照。
 - 出站脱敏测试验证真实用户名、命令行 Token/密码不会出现在发送给模型的 payload 中。
 
-## Risks
+### Known Risks & Mitigations
 
 - **外部字符串触发 Prompt Injection（如恶意文件名或进程描述诱导模型推荐错误动作）**：缓解：系统采集字段在 Prompt 中严格作为不可信数据块隔离；且因 L1/L2 仅限白名单安全动作 + L3 硬拦截 + 用户二次确认，最坏影响被锁死在合法白名单范围内。
 - **部分本地小模型或中转模型对 Tool Calling 遵循不稳定**：缓解：通过「测试连接」预先探测函数调用能力；运行期对非法参数/畸形 JSON 严格校验并自动降级为只读建议文本，绝不放行未通过校验的动作。
