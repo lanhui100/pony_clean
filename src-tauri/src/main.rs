@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
+mod logging;
 
 use commands::ai::AiState;
 use commands::cleaner::CleanerState;
@@ -44,6 +45,11 @@ fn apply_island_vibrancy(app: &tauri::AppHandle) {
             && let Err(e) = apply_fluent2_backdrop(hwnd, BackdropMode::Acrylic)
         {
             eprintln!("[PonyClean] Fluent 2 backdrop failed (fallback to CSS glass): {e}");
+            logging::append_app_log(
+                "window",
+                "warn",
+                &format!("Fluent 2 backdrop failed (fallback to CSS glass): {e}"),
+            );
         }
     }
     #[cfg(not(target_os = "windows"))]
@@ -129,21 +135,19 @@ fn main() {
         }
     }
 
-    // 诊断日志：RUST_LOG 控制（如 RUST_LOG=pony_core=debug 可见 per-target 扫描统计），
-    // 默认 info；无 subscriber 时 tracing 宏为 no-op，这是此前漏扫诊断日志不可见的原因
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .with_writer(std::io::stderr)
-        .try_init();
+    // 本地 Debug 日志落盘：接管全局 tracing 订阅器并输出至 %LOCALAPPDATA%\PonyClean\logs\app.log
+    logging::init_logging();
 
     tauri::Builder::default()
         // 单实例守卫（唤起式，非 kill）：第二实例启动时回调此处并自行退出，
         // 已有实例的胶囊窗口置前获焦。必须是第一个注册的插件。
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             eprintln!("[PonyClean] Second instance detected, activating existing window");
+            logging::append_app_log(
+                "startup",
+                "info",
+                "Second instance detected, activating existing window",
+            );
             if let Some(capsule) = app.get_webview_window("capsule") {
                 let _ = capsule.show();
                 let _ = capsule.set_focus();
@@ -156,6 +160,7 @@ fn main() {
         .manage(EdgeCursorState::new())
         .setup(|app| {
             eprintln!("[PonyClean] Rust backend starting up...");
+            logging::append_app_log("startup", "info", "Rust backend starting up...");
 
             let snapshot = Arc::new(RwLock::new(None));
             let (cmd_tx, handle) = monitor::start_shared(snapshot.clone());
@@ -176,10 +181,12 @@ fn main() {
             app.manage(AiState::new());
 
             if let Err(e) = setup_tray(app) {
-                eprintln!("[PonyClean] Failed to setup tray: {}", e);
+                eprintln!("[PonyClean] Failed to setup tray: {e}");
+                logging::append_app_log("startup", "error", &format!("Failed to setup tray: {e}"));
             }
 
             eprintln!("[PonyClean] Setup complete, opening window...");
+            logging::append_app_log("startup", "info", "Setup complete, opening window...");
 
             if let Some(island) = app.get_webview_window("island") {
                 let _ = island.hide();
@@ -187,7 +194,12 @@ fn main() {
 
             // Install WM_NCHITTEST subclass for click-through on transparent areas
             if let Err(e) = install_hit_test_subclass(app.handle()) {
-                eprintln!("[PonyClean] Failed to install hit-test subclass: {}", e);
+                eprintln!("[PonyClean] Failed to install hit-test subclass: {e}");
+                logging::append_app_log(
+                    "window",
+                    "error",
+                    &format!("Failed to install hit-test subclass: {e}"),
+                );
             }
 
             // 控制中心材质：Win11 原生 DWM 圆角 + Acrylic/Mica Alt，必须在 hit-test 之后应用
@@ -208,6 +220,11 @@ fn main() {
                             }
                         }
                         eprintln!("[PonyClean] Title bar stripped (delayed pass)");
+                        logging::append_app_log(
+                            "window",
+                            "info",
+                            "Title bar stripped (delayed pass)",
+                        );
                     }
                     #[cfg(not(target_os = "windows"))]
                     {
@@ -264,6 +281,7 @@ fn main() {
             commands::ai::ai_approve_plan,
             commands::ai::ai_reject_plan,
             commands::ai::ai_revert_plan,
+            logging::open_logs_dir,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

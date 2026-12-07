@@ -9,13 +9,14 @@ import {
   ChevronRight,
   Download,
   Eye,
+  FolderOpen,
   Loader2,
+  Orbit,
   Pencil,
   PlugZap,
   Plus,
   RefreshCw,
   Save,
-  Sparkles,
   Trash2,
   X,
 } from 'lucide-vue-next'
@@ -80,15 +81,13 @@ const dirDepth = ref(3)
 
 const { setAlertThresholds } = useMonitor()
 
-/* ═══════════ AI 智能助手配置 ═══════════ */
+/* ═══════════ AI 模型配置 ═══════════ */
 const {
   presets: aiPresets,
-  aiEnabled,
   profiles: aiProfiles,
   activeProfileId,
   activeProfile,
   loadConfig: loadAiConfig,
-  setEnabled: setAiEnabled,
   saveProfile: saveAiProfile,
   deleteProfile: deleteAiProfile,
   setActiveProfile: setAiActiveProfile,
@@ -203,14 +202,6 @@ function handleModelSelectChange(e: Event) {
   const target = e.target as HTMLSelectElement | null
   if (target) {
     aiFormModel.value = target.value
-  }
-}
-
-async function handleToggleAiEnabled() {
-  try {
-    await setAiEnabled(!aiEnabled.value)
-  } catch (e) {
-    aiStatusMsg.value = `✗ ${e}`
   }
 }
 
@@ -357,16 +348,29 @@ const savedMsg = ref('')
 const saveError = ref('')
 let savedTimer: ReturnType<typeof setTimeout> | null = null
 
-// 软件更新
+// 软件更新与日志目录
 const appVersion = ref('')
 const updateMsg = ref('')
 const updateError = ref('')
+const openingLogsDir = ref(false)
 let updateTimer: ReturnType<typeof setTimeout> | null = null
 
 function flashUpdateMsg(msg: string) {
   updateMsg.value = msg
   if (updateTimer) clearTimeout(updateTimer)
   updateTimer = setTimeout(() => { updateMsg.value = '' }, 6000)
+}
+
+async function handleOpenLogsDir() {
+  if (openingLogsDir.value) return
+  openingLogsDir.value = true
+  try {
+    await invoke('open_logs_dir')
+  } catch (e) {
+    flashUpdateMsg(`✗ 打开日志目录失败：${humanizeError(e)}`)
+  } finally {
+    openingLogsDir.value = false
+  }
 }
 
 async function handleCheckUpdate() {
@@ -725,33 +729,17 @@ function categoryLabel(value: string) {
         </div>
       </section>
 
-      <!-- ═══ 卡片 2：AI 智能助手（极简外层 + 可折叠高级选项） ═══ -->
+      <!-- ═══ 卡片 2：AI 模型配置（极简外层 + 可折叠高级选项） ═══ -->
       <section
         class="space-y-3 rounded-2xl bg-white/[0.045] p-3.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
       >
-        <div class="flex items-center justify-between gap-2">
-          <div class="flex items-center gap-1.5">
-            <Sparkles class="h-3.5 w-3.5 text-amber-300" />
-            <h3 class="text-xs font-semibold text-foreground/95">AI 智能助手</h3>
-          </div>
-          <button
-            type="button"
-            class="relative h-4.5 w-8 shrink-0 rounded-full transition-colors"
-            :class="aiEnabled ? 'bg-amber-400/85' : 'bg-white/15'"
-            role="switch"
-            :aria-checked="aiEnabled"
-            title="启用或关闭 AI 智能助手"
-            @click="handleToggleAiEnabled"
-          >
-            <span
-              class="absolute top-0.5 h-3.5 w-3.5 rounded-full bg-white shadow transition-all"
-              :class="aiEnabled ? 'left-[16px]' : 'left-0.5'"
-            />
-          </button>
+        <div class="flex items-center gap-1.5">
+          <Orbit class="h-3.5 w-3.5 text-amber-300" />
+          <h3 class="text-xs font-semibold text-foreground/95">AI 模型配置</h3>
         </div>
 
         <p class="text-[10px] leading-relaxed text-muted-foreground/75">
-          默认关闭。开启后可帮你排查卡顿、清理垃圾或关闭广告，所有系统改动均需你亲自确认。
+          配置一个大模型即可在首页使用 AI 管家，帮你排查卡顿、清理垃圾或关闭广告；所有系统改动均需你亲自确认。
         </p>
 
         <!-- 普通用户极简 3 步配置：服务商 + API 密钥 + 模型 -->
@@ -1107,6 +1095,20 @@ function categoryLabel(value: string) {
               <span>检查更新</span>
             </button>
           </div>
+        </div>
+
+        <!-- 本地 Debug 日志目录快捷入口 -->
+        <div class="flex items-center justify-between border-t border-white/[0.06] pt-2.5">
+          <span class="text-[10px] text-muted-foreground/65">本地运行与排查日志</span>
+          <button
+            type="button"
+            class="inline-flex h-6 items-center gap-1 rounded-lg bg-white/[0.05] px-2 text-[10px] text-muted-foreground/85 transition-colors hover:bg-white/[0.1] hover:text-foreground disabled:opacity-45"
+            :disabled="openingLogsDir"
+            @click="handleOpenLogsDir"
+          >
+            <FolderOpen class="h-3 w-3" />
+            <span>打开日志目录</span>
+          </button>
         </div>
       </section>
     </template>
