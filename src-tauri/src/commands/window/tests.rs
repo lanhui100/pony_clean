@@ -1,29 +1,116 @@
 use super::*;
 
-/// 方案 A 机器可查承诺：Pill 与 Bar 均不启用原生 DWM 阴影，
-/// 彻底消除 GDI 阶梯区域导致的粗糙毛刺和残影问题。
 #[test]
-fn shadow_always_disabled() {
-    assert!(!CapsuleForm::Pill.wants_shadow());
-    assert!(!CapsuleForm::Bar.wants_shadow());
+fn logical_rect_scales_across_dpi_levels() {
+    // 100% DPI: 420×72
+    let r100 = logical_rect_to_phys(DEFAULT_CAPSULE_HIT_RECT, 420, 72).unwrap();
+    assert_eq!(
+        r100,
+        PhysicalRect {
+            x: 118,
+            y: 8,
+            w: 184,
+            h: 34,
+        }
+    );
+
+    // 150% DPI: 630×108
+    let r150 = logical_rect_to_phys(DEFAULT_CAPSULE_HIT_RECT, 630, 108).unwrap();
+    assert_eq!(
+        r150,
+        PhysicalRect {
+            x: 177,
+            y: 12,
+            w: 276,
+            h: 51,
+        }
+    );
+
+    // 200% DPI: 840×144
+    let r200 = logical_rect_to_phys(DEFAULT_CAPSULE_HIT_RECT, 840, 144).unwrap();
+    assert_eq!(
+        r200,
+        PhysicalRect {
+            x: 236,
+            y: 16,
+            w: 368,
+            h: 68,
+        }
+    );
 }
 
 #[test]
-fn capsule_geometry_logical_bounds() {
-    let pill = CapsuleGeometry {
-        form: CapsuleForm::Pill,
-        edge: ScreenEdge::Top,
+fn logical_rect_clamps_to_client_bounds() {
+    let oversized = LogicalRect {
+        x: -20.0,
+        y: -10.0,
+        w: 600.0,
+        h: 120.0,
     };
-    let (px, py, pw, ph) = capsule_content_logical(pill);
-    assert!(pw > 0 && ph > 0);
-    assert!(px >= 0 && py >= 0);
+    let phys = logical_rect_to_phys(oversized, 420, 72).unwrap();
+    assert_eq!(
+        phys,
+        PhysicalRect {
+            x: 0,
+            y: 0,
+            w: 420,
+            h: 72,
+        }
+    );
+    assert!(logical_rect_to_phys(DEFAULT_CAPSULE_HIT_RECT, 0, 72).is_none());
+}
 
-    let bar = CapsuleGeometry {
-        form: CapsuleForm::Bar,
-        edge: ScreenEdge::Top,
+#[test]
+fn hit_test_point_matches_interior_and_passes_through_transparent_margin() {
+    let rect = PhysicalRect {
+        x: 118,
+        y: 8,
+        w: 184,
+        h: 34,
     };
-    let (_, _, bw, bh) = capsule_content_logical(bar);
-    assert!(bw > 0 && bh > 0 && bh < ph);
+    // 命中内容矩形内部与左上边界
+    assert!(hit_test_point(POINT { x: 118, y: 8 }, rect));
+    assert!(hit_test_point(POINT { x: 210, y: 25 }, rect));
+    assert!(hit_test_point(POINT { x: 301, y: 41 }, rect));
+
+    // 右下开区间边界及透明阴影边距返回 false（穿透为 HTTRANSPARENT）
+    assert!(!hit_test_point(POINT { x: 117, y: 20 }, rect));
+    assert!(!hit_test_point(POINT { x: 302, y: 20 }, rect));
+    assert!(!hit_test_point(POINT { x: 210, y: 7 }, rect));
+    assert!(!hit_test_point(POINT { x: 210, y: 42 }, rect));
+}
+
+#[test]
+fn dwm_windows_tier_and_backdrop_parsing() {
+    assert_eq!(
+        WindowsTier::from_build_number(26100),
+        WindowsTier::Win11_22H2Plus
+    );
+    assert_eq!(
+        WindowsTier::from_build_number(22621),
+        WindowsTier::Win11_22H2Plus
+    );
+    assert_eq!(
+        WindowsTier::from_build_number(22000),
+        WindowsTier::Win11_21H2
+    );
+    assert_eq!(
+        WindowsTier::from_build_number(19045),
+        WindowsTier::Win10Fallback
+    );
+
+    assert_eq!(
+        BackdropMode::parse("acrylic").unwrap().dwm_backdrop_value(),
+        3
+    );
+    assert_eq!(
+        BackdropMode::parse("mica_alt")
+            .unwrap()
+            .dwm_backdrop_value(),
+        4
+    );
+    assert_eq!(BackdropMode::parse("none").unwrap().dwm_backdrop_value(), 1);
+    assert!(BackdropMode::parse("invalid").is_err());
 }
 
 #[test]

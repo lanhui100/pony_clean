@@ -1,4 +1,5 @@
 pub mod cleaner;
+pub mod debloat;
 pub mod disk;
 #[cfg(windows)]
 pub mod icon;

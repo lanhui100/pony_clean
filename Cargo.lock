@@ -2857,7 +2857,6 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
- "winreg 0.52.0",
 ]
 
 [[package]]
@@ -2874,7 +2873,6 @@ dependencies = [
  "sysinfo",
  "temp-env",
  "tempfile",
- "thiserror 2.0.18",
  "tokio",
  "tokio-util",
  "tracing",
