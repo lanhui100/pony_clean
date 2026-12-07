@@ -1,9 +1,10 @@
 //! Win11 原生 DWM 圆角与 Fluent 2 背景材质（Acrylic / Mica Alt）封装。
 //!
 //! 遵循 SPEC-037 三档系统兼容策略：
-//! - Win11 22H2+ (Build >= 22621)：原生 `DWMWCP_ROUND`（属性 33）+ `DWMWA_SYSTEMBACKDROP_TYPE`（属性 38）
+//! - Win11 22H2+ (Build >= 22621)：先启用 `DWMWA_USE_IMMERSIVE_DARK_MODE = 1`（属性 20），再应用
+//!   `DWMWCP_ROUND`（属性 33）、`DWMWA_COLOR_NONE`（属性 34）与 `DWMWA_SYSTEMBACKDROP_TYPE`（属性 38）
 //! - Win11 21H2  (22000 <= Build < 22621)：原生 `DWMWCP_ROUND`（属性 33）+ SWCA Acrylic 兜底
-//! - Win10 及更早 (Build < 22000)：优雅降级，由前端 CSS 12px 圆角与深色半透明卡片承接
+//! - Win10 及更早 (Build < 22000)：优雅降级，由前端深色半透明玻璃承接
 
 /// Fluent 2 窗口背景材质模式。
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -53,7 +54,7 @@ pub enum WindowsTier {
     Win11_22H2Plus,
     /// 22000 <= Build < 22621：支持原生圆角，背景材质回退 SWCA
     Win11_21H2,
-    /// Build < 22000：Win10 降级路径（前端 CSS 圆角与暗色玻璃）
+    /// Build < 22000：Win10 降级路径（前端 CSS 暗色玻璃）
     Win10Fallback,
     /// 非 Windows 平台
     NonWindows,
@@ -92,7 +93,7 @@ mod win_impl {
 
     /// `DWM_WINDOW_CORNER_PREFERENCE::DWMWCP_ROUND`
     const DWMWCP_ROUND: u32 = 2;
-    /// `DWMWA_COLOR_NONE`（隐藏系统默认边框色，交由前端微光描边）
+    /// `DWMWA_COLOR_NONE`（隐藏系统默认边框色，交由前端自然顶部高光）
     const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
 
     /// `DwmExtendFrameIntoClientArea` 边距结构
@@ -237,11 +238,17 @@ mod win_impl {
     }
 
     /// 对控制中心窗口应用 Win11 Fluent 2 原生圆角与背景材质（含三档系统兼容）。
+    ///
+    /// 调用顺序严格遵循：
+    /// 1. `DWMWA_USE_IMMERSIVE_DARK_MODE = 1`（属性 20）
+    /// 2. `DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND`（属性 33）
+    /// 3. `DWMWA_BORDER_COLOR = DWMWA_COLOR_NONE`（属性 34）
+    /// 4. `DwmExtendFrameIntoClientArea` + `DWMWA_SYSTEMBACKDROP_TYPE`（属性 38）
     pub fn apply_fluent2_backdrop(hwnd: isize, mode: BackdropMode) -> Result<WindowsTier, String> {
         let build = detect_windows_build();
         let tier = WindowsTier::from_build_number(build);
 
-        // 启用深色沉浸模式，使系统原生材质与投影呈现深色调
+        // 1. 先启用深色沉浸模式（属性 20），确保 Win11 原生 Acrylic/Mica Alt 呈现深色磨砂毛玻璃
         let dark_mode: i32 = 1;
         unsafe {
             let _ = DwmSetWindowAttribute(
@@ -250,18 +257,15 @@ mod win_impl {
                 &dark_mode as *const i32 as *const std::ffi::c_void,
                 std::mem::size_of::<i32>() as u32,
             );
-            let border = DWMWA_COLOR_NONE;
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_BORDER_COLOR,
-                &border as *const u32 as *const std::ffi::c_void,
-                std::mem::size_of::<u32>() as u32,
-            );
         }
 
         match tier {
             WindowsTier::Win11_22H2Plus => {
-                // 将 DWM 玻璃帧扩展至整个客户区，确保透明 WebView2 背后透出原生 Acrylic / Mica Alt
+                // 2. 应用原生抗锯齿圆角（属性 33）
+                let _ = apply_round_corners(hwnd);
+
+                // 3. 隐藏系统默认硬边框色（属性 34）并扩展玻璃帧至整个客户区
+                let border = DWMWA_COLOR_NONE;
                 let margins = Margins {
                     cx_left_width: -1,
                     cx_right_width: -1,
@@ -269,9 +273,16 @@ mod win_impl {
                     cy_bottom_height: -1,
                 };
                 unsafe {
+                    let _ = DwmSetWindowAttribute(
+                        hwnd,
+                        DWMWA_BORDER_COLOR,
+                        &border as *const u32 as *const std::ffi::c_void,
+                        std::mem::size_of::<u32>() as u32,
+                    );
                     let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
                 }
-                let _ = apply_round_corners(hwnd);
+
+                // 4. 应用 Win11 原生系统背景材质（属性 38，默认 Acrylic）
                 let backdrop = mode.dwm_backdrop_value();
                 let hr = unsafe {
                     DwmSetWindowAttribute(
@@ -296,8 +307,17 @@ mod win_impl {
             }
             WindowsTier::Win11_21H2 => {
                 let _ = apply_round_corners(hwnd);
+                let border = DWMWA_COLOR_NONE;
+                unsafe {
+                    let _ = DwmSetWindowAttribute(
+                        hwnd,
+                        DWMWA_BORDER_COLOR,
+                        &border as *const u32 as *const std::ffi::c_void,
+                        std::mem::size_of::<u32>() as u32,
+                    );
+                }
                 if mode != BackdropMode::None
-                    && let Err(e) = apply_swca_acrylic_fallback(hwnd, (26, 24, 21, 145))
+                    && let Err(e) = apply_swca_acrylic_fallback(hwnd, (16, 16, 20, 145))
                 {
                     eprintln!("[PonyClean] Win11 21H2 SWCA fallback failed: {e}");
                 }
@@ -308,7 +328,7 @@ mod win_impl {
             }
             WindowsTier::Win10Fallback | WindowsTier::NonWindows => {
                 eprintln!(
-                    "[PonyClean] Win10 fallback active (build={build}); frontend CSS handles rounded glass"
+                    "[PonyClean] Win10 fallback active (build={build}); frontend CSS handles dark glass"
                 );
                 Ok(tier)
             }

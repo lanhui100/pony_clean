@@ -63,7 +63,13 @@ function collapseToCapsule() {
 
 <template>
   <!-- Left icon rail for 460×560 Fluent 2 Control Center -->
-  <div class="sidebar flex w-[48px] shrink-0 flex-col items-center gap-1.5 border-r border-white/10 py-3">
+  <div class="sidebar relative flex w-[48px] shrink-0 flex-col items-center gap-1.5 py-3">
+    <!-- 极淡自然右侧分隔线 -->
+    <div
+      class="pointer-events-none absolute inset-y-3 right-0 w-px bg-white/[0.04]"
+      aria-hidden="true"
+    />
+
     <!-- 顶部图钉锁定按钮（失焦不自动收起） -->
     <button
       type="button"
@@ -82,7 +88,7 @@ function collapseToCapsule() {
       <PinOff v-else :size="14" />
     </button>
 
-    <div class="mb-1 h-px w-5 bg-white/10" />
+    <div class="mb-1 h-px w-5 bg-white/[0.04]" />
 
     <!-- Nav icons -->
     <button
@@ -119,7 +125,7 @@ function collapseToCapsule() {
 
     <!-- 仅当 AI 副驾启用时露出抽屉开关（默认关闭、未配置时不打扰界面） -->
     <template v-if="aiEnabled">
-      <div class="my-1 h-px w-5 bg-white/10" />
+      <div class="my-1 h-px w-5 bg-white/[0.04]" />
       <button
         type="button"
         class="flex h-8 w-8 items-center justify-center rounded-lg border transition-all duration-200"

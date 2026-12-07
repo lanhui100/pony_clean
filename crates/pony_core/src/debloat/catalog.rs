@@ -230,7 +230,7 @@ pub fn builtin_rules() -> Vec<DebloatRule> {
     const EDGE_POLICY: &str = r"Software\Policies\Microsoft\Edge";
 
     vec![
-        // ===================== Safe 级（12 条，支持一键去广告，免 UAC） =====================
+        // ===================== Safe 级（12 条，支持一键去广告；涉及 Policies 策略键的规则需按需 UAC） =====================
         DebloatRule {
             id: "ads.lockscreen_tips".into(),
             name: "关闭锁屏界面提示与推荐".into(),
@@ -427,8 +427,8 @@ pub fn builtin_rules() -> Vec<DebloatRule> {
             impact_note: "开始菜单不再显示网页结果，仍可在浏览器正常使用 Bing。".into(),
             category: DebloatCategory::AdsAndSuggestions,
             risk: DebloatRisk::Safe,
-            scope: PrivilegeScope::UserScope,
-            requires_admin: false,
+            scope: PrivilegeScope::AdminScope,
+            requires_admin: true,
             min_os_build: None,
             max_os_build: None,
             targets: vec![
@@ -474,8 +474,8 @@ pub fn builtin_rules() -> Vec<DebloatRule> {
             impact_note: "重启 Edge 后生效，不影响浏览历史、扩展与同步功能。".into(),
             category: DebloatCategory::AdsAndSuggestions,
             risk: DebloatRisk::Safe,
-            scope: PrivilegeScope::UserScope,
-            requires_admin: false,
+            scope: PrivilegeScope::AdminScope,
+            requires_admin: true,
             min_os_build: None,
             max_os_build: None,
             targets: vec![
@@ -495,8 +495,8 @@ pub fn builtin_rules() -> Vec<DebloatRule> {
             impact_note: "冷启动 Edge 可能略慢零点几秒，但可显著减少后台内存占用。".into(),
             category: DebloatCategory::AdsAndSuggestions,
             risk: DebloatRisk::Safe,
-            scope: PrivilegeScope::UserScope,
-            requires_admin: false,
+            scope: PrivilegeScope::AdminScope,
+            requires_admin: true,
             min_os_build: None,
             max_os_build: None,
             targets: vec![

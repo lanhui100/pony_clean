@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { AlertTriangle, Check, Flame, Info, LayoutGrid, Sparkles, X } from 'lucide-vue-next'
+import { AlertTriangle, Check, Flame, Info, LayoutGrid, X, Zap } from 'lucide-vue-next'
 import NetDot from '@/components/NetDot.vue'
 import type { NetQuality } from '@/composables/useMonitor'
 import type { DynamicIslandMode, LiveAlertPayload } from '@/lib/windowMorphConfig'
@@ -53,9 +53,9 @@ const memTint = computed(() => {
 const alertLevel = computed(() => props.liveAlert?.level ?? 'warning')
 
 const alertAccentClass = computed(() => {
-  if (alertLevel.value === 'critical') return 'text-rose-400 bg-rose-500/18 border-rose-400/35'
-  if (alertLevel.value === 'info') return 'text-amber-300 bg-amber-400/15 border-amber-300/30'
-  return 'text-amber-400 bg-amber-500/18 border-amber-400/35'
+  if (alertLevel.value === 'critical') return 'text-rose-400 bg-rose-500/18'
+  if (alertLevel.value === 'info') return 'text-amber-300 bg-amber-400/15'
+  return 'text-amber-400 bg-amber-500/18'
 })
 
 const alertIcon = computed(() => {
@@ -136,35 +136,35 @@ const alertIcon = computed(() => {
         </span>
       </div>
 
-      <!-- 右侧：微操作按钮（一键整理内存 + 展开控制中心） -->
+      <!-- 右侧：微操作按钮（一键加速 + 展开控制中心） -->
       <div class="flex shrink-0 items-center gap-1.5" data-no-drag>
         <button
           type="button"
           data-no-drag
-          class="action-pill flex h-7 items-center gap-1 rounded-full px-2 text-[11px] font-medium transition-all duration-150"
+          class="action-pill flex h-7 items-center gap-1 rounded-full px-2.5 text-[11px] font-medium transition-all duration-150"
           :class="
             trimFeedback
-              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/35'
-              : 'bg-amber-400/14 text-amber-200 border border-amber-300/25 hover:bg-amber-400/24 hover:text-amber-100'
+              ? 'bg-emerald-500/20 text-emerald-300'
+              : 'bg-amber-400/16 text-amber-200 hover:bg-amber-400/26 hover:text-amber-100'
           "
           :disabled="isTrimming"
-          title="一键整理内存"
-          aria-label="一键整理内存"
+          title="一键加速（整理内存）"
+          aria-label="一键加速（整理内存）"
           @click.stop="emit('trim-memory')"
         >
           <Check v-if="trimFeedback" :size="12" class="shrink-0" />
-          <Sparkles v-else :size="12" class="shrink-0" :class="{ 'animate-spin': isTrimming }" />
-          <span class="whitespace-nowrap">{{ trimFeedback || (isTrimming ? '整理中' : '整理') }}</span>
+          <Zap v-else :size="12" class="shrink-0" :class="{ 'animate-pulse': isTrimming }" />
+          <span class="whitespace-nowrap">{{ trimFeedback || (isTrimming ? '加速中' : '加速') }}</span>
         </button>
 
         <button
           type="button"
           data-no-drag
-          class="action-pill flex h-7 w-7 items-center justify-center rounded-full border transition-all duration-150"
+          class="action-pill flex h-7 w-7 items-center justify-center rounded-full transition-all duration-150"
           :class="
             controlCenterOpen
-              ? 'bg-white/18 text-white border-white/25'
-              : 'bg-white/8 text-white/80 border-white/12 hover:bg-white/16 hover:text-white'
+              ? 'bg-white/18 text-white'
+              : 'bg-white/[0.08] text-white/80 hover:bg-white/16 hover:text-white'
           "
           :title="controlCenterOpen ? '收起控制中心' : '展开控制中心'"
           :aria-label="controlCenterOpen ? '收起控制中心' : '展开控制中心'"
@@ -179,7 +179,7 @@ const alertIcon = computed(() => {
     <div v-else class="flex h-full w-full items-center gap-2 px-2.5">
       <!-- 左侧异常色图标徽章 -->
       <div
-        class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border"
+        class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full"
         :class="alertAccentClass"
       >
         <component :is="alertIcon" :size="14" />
@@ -200,7 +200,7 @@ const alertIcon = computed(() => {
         <button
           type="button"
           data-no-drag
-          class="h-7 rounded-full border border-amber-300/35 bg-amber-400/20 px-2.5 text-[11px] font-semibold text-amber-100 transition-colors hover:bg-amber-400/30"
+          class="action-pill h-7 rounded-full bg-amber-400/20 px-2.5 text-[11px] font-semibold text-amber-100 transition-colors hover:bg-amber-400/30"
           @click.stop="emit('locate-alert')"
         >
           定位
@@ -208,7 +208,7 @@ const alertIcon = computed(() => {
         <button
           type="button"
           data-no-drag
-          class="flex h-7 w-7 items-center justify-center rounded-full border border-white/10 bg-white/6 text-white/65 transition-colors hover:bg-white/15 hover:text-white"
+          class="action-pill flex h-7 w-7 items-center justify-center rounded-full bg-white/[0.07] text-white/65 transition-colors hover:bg-white/15 hover:text-white"
           title="忽略"
           aria-label="忽略提醒"
           @click.stop="emit('dismiss-alert')"
@@ -223,35 +223,42 @@ const alertIcon = computed(() => {
 <style scoped>
 .capsule-shell {
   background:
-    linear-gradient(180deg, rgba(34, 31, 28, 0.96), rgba(18, 17, 15, 0.98)),
-    radial-gradient(circle at 20% 0%, rgba(214, 178, 122, 0.14), transparent 55%);
-  border: 1px solid rgba(214, 178, 122, 0.24);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    linear-gradient(180deg, rgba(28, 26, 24, 0.90), rgba(16, 16, 18, 0.94)),
+    radial-gradient(circle at 20% 0%, rgba(214, 178, 122, 0.12), transparent 55%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.10),
+    inset 0 0 0 0.5px rgba(255, 255, 255, 0.05),
+    0 10px 28px rgba(0, 0, 0, 0.42);
   transition:
-    border-color 220ms ease,
+    box-shadow 220ms ease,
     background 220ms ease;
 }
 
-.capsule-shell.mode-idle {
-  border-color: rgba(255, 255, 255, 0.14);
-}
-
 .capsule-shell.is-hovered {
-  border-color: rgba(214, 178, 122, 0.42);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    inset 0 0 0 0.5px rgba(214, 178, 122, 0.14),
+    0 10px 28px rgba(0, 0, 0, 0.45);
 }
 
 .capsule-shell.is-alert-warning {
-  border-color: rgba(245, 158, 11, 0.55);
   background:
-    linear-gradient(180deg, rgba(42, 32, 22, 0.97), rgba(20, 17, 14, 0.98)),
+    linear-gradient(180deg, rgba(40, 30, 20, 0.94), rgba(18, 16, 14, 0.96)),
     radial-gradient(circle at 12% 50%, rgba(245, 158, 11, 0.22), transparent 50%);
+  box-shadow:
+    inset 0 1px 0 rgba(245, 158, 11, 0.20),
+    inset 0 0 0 0.5px rgba(245, 158, 11, 0.12),
+    0 10px 28px rgba(0, 0, 0, 0.46);
 }
 
 .capsule-shell.is-alert-critical {
-  border-color: rgba(244, 63, 94, 0.6);
   background:
-    linear-gradient(180deg, rgba(44, 24, 26, 0.97), rgba(20, 15, 16, 0.98)),
+    linear-gradient(180deg, rgba(42, 22, 24, 0.94), rgba(18, 14, 15, 0.96)),
     radial-gradient(circle at 12% 50%, rgba(244, 63, 94, 0.24), transparent 50%);
+  box-shadow:
+    inset 0 1px 0 rgba(244, 63, 94, 0.24),
+    inset 0 0 0 0.5px rgba(244, 63, 94, 0.14),
+    0 10px 28px rgba(0, 0, 0, 0.48);
 }
 
 .progress-fill {
