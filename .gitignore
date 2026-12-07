@@ -72,3 +72,6 @@ yarn.lock
 *.p12
 *.crt
 *.cer
+
+# Temporary audit/scratch workspace (Scratch Hygiene)
+.scratch/

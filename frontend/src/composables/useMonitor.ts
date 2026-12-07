@@ -6,48 +6,15 @@ import {
   sendNotification,
 } from '@tauri-apps/plugin-notification'
 
-/** 公网连通质量（与后端 NetQuality serde 小写序列化对齐） */
-export type NetQuality = 'good' | 'poor' | 'offline'
-
-export interface Snapshot {
-  summary: SystemSummary
-  processes: ProcessInfo[]
-}
-export interface SystemSummary {
-  cpu_total: number
-  mem_used_mb: number
-  mem_total_mb: number
-  process_count: number
-  disk_used_gb: number
-  disk_total_gb: number
-  /**
-   * 网络下行速率（B/s）。
-   * 可选性说明：旧后端快照不含 net_* 字段，运行时经 computed `?? 0/?? null` 兜底
-   */
-  net_down_bps?: number
-  /** 网络上行速率（B/s），可选性同上 */
-  net_up_bps?: number
-  /** 公网连通质量；null/undefined = 尚未完成首次探测 */
-  net_quality?: NetQuality | null
-  /** 最优探测延迟（毫秒）；未就绪或全失败时为 null/undefined */
-  net_latency_ms?: number | null
-}
-export interface ProcessInfo {
-  pid: number
-  name: string
-  cpu: number
-  mem_mb: number
-  status: string
-  exe_path: string | null
-}
-
-export interface TrimResult {
-  attempted: number
-  success: number
-  failed: number
-  skipped: number
-  freed_mb: number
-}
+import type {
+  AppConfig,
+  NetQuality,
+  Snapshot,
+  SystemSummary,
+  ProcessInfo,
+  TrimResult,
+} from '../types/ipc'
+export type { NetQuality, Snapshot, SystemSummary, ProcessInfo, TrimResult }
 
 const sharedProcesses = shallowRef<ProcessInfo[]>([])
 const sharedSummary = ref<SystemSummary | null>(null)
@@ -68,7 +35,7 @@ let alertNotified = false
 
 async function loadConfig() {
   try {
-    const cfg = await invoke<{ alert_cpu_pct: number; alert_mem_pct: number }>('get_config')
+    const cfg = await invoke<AppConfig>('get_config')
     alertCpuPct = cfg.alert_cpu_pct || 80
     alertMemPct = cfg.alert_mem_pct || 85
   } catch {

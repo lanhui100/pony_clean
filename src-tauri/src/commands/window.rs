@@ -1,10 +1,8 @@
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde::Serialize;
-use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 
 #[repr(C)]
 struct LastInputInfo {
@@ -43,11 +41,9 @@ struct MONITORINFO {
 #[link(name = "user32")]
 unsafe extern "system" {
     fn GetLastInputInfo(pli: *mut LastInputInfo) -> i32;
-    fn GetCursorPos(lpPoint: *mut POINT) -> i32;
     fn GetTickCount() -> u32;
     fn MonitorFromPoint(pt: POINT, dwFlags: u32) -> isize;
     fn GetMonitorInfoW(hMonitor: isize, lpmi: *mut MONITORINFO) -> i32;
-    fn GetSystemMetrics(nIndex: i32) -> i32;
     // 延迟刷新线程的句柄有效性守卫
     fn IsWindow(hWnd: isize) -> i32;
     // Hit-test functions
@@ -209,9 +205,6 @@ fn apply_accent(hwnd: isize, state: u32, rgba: (u8, u8, u8, u8)) -> Result<(), S
 }
 
 const MONITOR_DEFAULTTONEAREST: u32 = 2;
-const SM_CXVIRTUALSCREEN: i32 = 78;
-const SM_CYVIRTUALSCREEN: i32 = 79;
-const EDGE_THRESHOLD: i32 = 20;
 
 // Logical window dimensions (CSS pixels)
 //
@@ -506,19 +499,6 @@ unsafe fn apply_capsule_region(hwnd: isize, transitioning: bool) {
 }
 
 #[cfg(target_os = "windows")]
-unsafe fn cursor_in_capsule_region(hwnd: isize, pt: POINT) -> bool {
-    let geo = unsafe { read_capsule_geometry(hwnd) };
-    let Some((x, y, w, h)) = (unsafe { capsule_content_phys(hwnd, geo) }) else {
-        return false;
-    };
-    let mut cpt = pt;
-    if unsafe { ScreenToClient(hwnd, &mut cpt) } == 0 {
-        return false;
-    }
-    cpt.x >= x && cpt.x < x + w && cpt.y >= y && cpt.y < y + h
-}
-
-#[cfg(target_os = "windows")]
 unsafe fn refresh_window_frame(hwnd: isize) {
     const SWP_NOSIZE: u32 = 0x0001;
     const SWP_NOMOVE: u32 = 0x0002;
@@ -560,27 +540,13 @@ fn schedule_delayed_frame_refresh(hwnd: isize) {
     });
 }
 
-#[derive(Clone, Serialize)]
-pub struct EdgeCursorPayload {
-    pub cursor_x: i32,
-    pub cursor_y: i32,
-    pub mon_left: i32,
-    pub mon_top: i32,
-    pub mon_right: i32,
-    pub mon_bottom: i32,
-}
-
 pub struct EdgeCursorState {
-    pub running: Arc<AtomicBool>,
-    pub hwnd: Mutex<Option<isize>>,
     pub geo: Mutex<CapsuleGeometry>,
 }
 
 impl EdgeCursorState {
     pub fn new() -> Self {
         Self {
-            running: Arc::new(AtomicBool::new(false)),
-            hwnd: Mutex::new(None),
             geo: Mutex::new(CapsuleGeometry::default()),
         }
     }
@@ -1189,176 +1155,6 @@ pub async fn get_system_idle_ms() -> Result<u64, String> {
     {
         Err("get_system_idle_ms is only supported on Windows".into())
     }
-}
-
-#[tauri::command]
-pub fn start_edge_cursor_detect(
-    app: AppHandle,
-    state: tauri::State<'_, EdgeCursorState>,
-) -> Result<(), String> {
-    if state.running.swap(true, Ordering::SeqCst) {
-        return Ok(());
-    }
-
-    let running = state.running.clone();
-    let app = app.clone();
-    #[cfg(target_os = "windows")]
-    let hwnd = {
-        let hwnd = get_hwnd(&app);
-        if let Some(hwnd) = hwnd {
-            *state.hwnd.lock().unwrap() = Some(hwnd);
-        }
-        hwnd
-    };
-
-    std::thread::spawn(move || {
-        let mut was_at_edge = false;
-        loop {
-            if !running.load(Ordering::SeqCst) {
-                break;
-            }
-
-            #[cfg(target_os = "windows")]
-            let (at_edge, payload) = is_cursor_at_edge(hwnd);
-            #[cfg(not(target_os = "windows"))]
-            let (at_edge, payload) = is_cursor_at_edge();
-
-            if at_edge && !was_at_edge {
-                let _ = app.emit("edge-cursor-enter", payload);
-            } else if !at_edge && was_at_edge {
-                let _ = app.emit("edge-cursor-leave", ());
-            }
-            was_at_edge = at_edge;
-            std::thread::sleep(Duration::from_millis(100));
-        }
-    });
-
-    Ok(())
-}
-
-#[tauri::command]
-pub fn stop_edge_cursor_detect(state: tauri::State<'_, EdgeCursorState>) -> Result<(), String> {
-    state.running.store(false, Ordering::SeqCst);
-    Ok(())
-}
-
-#[cfg(target_os = "windows")]
-fn is_cursor_at_edge(hwnd: Option<isize>) -> (bool, EdgeCursorPayload) {
-    unsafe {
-        let mut pt = POINT { x: 0, y: 0 };
-        if GetCursorPos(&mut pt) == 0 {
-            return (
-                false,
-                EdgeCursorPayload {
-                    cursor_x: 0,
-                    cursor_y: 0,
-                    mon_left: 0,
-                    mon_top: 0,
-                    mon_right: 0,
-                    mon_bottom: 0,
-                },
-            );
-        }
-
-        let sw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
-        let sh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-        if sw <= 0 || sh <= 0 {
-            return (
-                false,
-                EdgeCursorPayload {
-                    cursor_x: pt.x,
-                    cursor_y: pt.y,
-                    mon_left: 0,
-                    mon_top: 0,
-                    mon_right: 0,
-                    mon_bottom: 0,
-                },
-            );
-        }
-
-        let h_mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
-        if h_mon == 0 {
-            let in_left = pt.x < EDGE_THRESHOLD;
-            let in_right = pt.x > sw - EDGE_THRESHOLD;
-            let in_top = pt.y < EDGE_THRESHOLD;
-            let in_bottom = pt.y > sh - EDGE_THRESHOLD;
-            let at_edge = in_left || in_right || in_top || in_bottom;
-            return (
-                at_edge,
-                EdgeCursorPayload {
-                    cursor_x: pt.x,
-                    cursor_y: pt.y,
-                    mon_left: 0,
-                    mon_top: 0,
-                    mon_right: 0,
-                    mon_bottom: 0,
-                },
-            );
-        }
-
-        let mut mi = MONITORINFO {
-            cb_size: std::mem::size_of::<MONITORINFO>() as u32,
-            rc_monitor: RECT {
-                left: 0,
-                top: 0,
-                right: 0,
-                bottom: 0,
-            },
-            rc_work: RECT {
-                left: 0,
-                top: 0,
-                right: 0,
-                bottom: 0,
-            },
-            dw_flags: 0,
-        };
-        if GetMonitorInfoW(h_mon, &mut mi) == 0 {
-            return (
-                false,
-                EdgeCursorPayload {
-                    cursor_x: pt.x,
-                    cursor_y: pt.y,
-                    mon_left: 0,
-                    mon_top: 0,
-                    mon_right: 0,
-                    mon_bottom: 0,
-                },
-            );
-        }
-
-        let in_top = pt.y - mi.rc_monitor.top < EDGE_THRESHOLD;
-        let in_capsule = hwnd
-            .map(|hwnd| cursor_in_capsule_region(hwnd, pt))
-            .unwrap_or(true);
-        let at_edge = in_top && in_capsule;
-
-        (
-            at_edge,
-            EdgeCursorPayload {
-                cursor_x: pt.x,
-                cursor_y: pt.y,
-                mon_left: mi.rc_monitor.left,
-                mon_top: mi.rc_monitor.top,
-                mon_right: mi.rc_monitor.right,
-                mon_bottom: mi.rc_monitor.bottom,
-            },
-        )
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-fn is_cursor_at_edge() -> (bool, EdgeCursorPayload) {
-    (
-        false,
-        EdgeCursorPayload {
-            cursor_x: 0,
-            cursor_y: 0,
-            mon_left: 0,
-            mon_top: 0,
-            mon_right: 0,
-            mon_bottom: 0,
-        },
-    )
 }
 
 #[cfg(test)]

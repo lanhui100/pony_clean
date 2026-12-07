@@ -3,26 +3,8 @@ import { listen } from '@tauri-apps/api/event'
 import { ref, onMounted } from 'vue'
 import { humanizeError } from '../lib/humanizeError'
 
-export interface LargeFile {
-  path: string
-  size_bytes: number
-  modified_secs: number
-  kind: 'video' | 'archive' | 'installer' | 'image' | 'document' | 'other'
-  /** 删除风险：installer/AppData 等为 confirm（默认不勾选，需二次确认） */
-  level: 'safe' | 'confirm'
-}
-
-export interface DirUsage {
-  path: string
-  size_bytes: number
-  file_count: number
-}
-
-export interface DeleteResult {
-  success: number
-  failed: number
-  errors: string[]
-}
+import type { LargeFile, DirUsage, DeleteResult } from '../types/ipc'
+export type { LargeFile, DirUsage, DeleteResult }
 
 export type DiskState = 'idle' | 'scanning' | 'done' | 'error'
 

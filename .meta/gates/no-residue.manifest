@@ -1,0 +1,11 @@
+# 引用残留清单（格式：<字面串><TAB><检索范围>）
+# 2026-12-06 PR-A 清理零消费者死代码
+PonyError	crates
+PonyError	src-tauri
+IslandSummary	frontend/src
+start_edge_cursor_detect	crates
+start_edge_cursor_detect	src-tauri
+start_edge_cursor_detect	frontend/src
+stop_edge_cursor_detect	crates
+stop_edge_cursor_detect	src-tauri
+stop_edge_cursor_detect	frontend/src

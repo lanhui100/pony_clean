@@ -12,7 +12,6 @@
 - `startup`：Windows 开机启动项枚举与启停管理
 - `icon`（仅 `#[cfg(windows)]`）：从可执行文件提取图标并编码为 PNG/Base64
 - `walk`：底层目录遍历辅助封装
-- `error`：核心错误类型定义（基于 `thiserror`）
 
 ## 配置与运行约定（Config）
 

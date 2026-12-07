@@ -57,6 +57,9 @@ jobs:
       - name: 安装前端依赖
         run: npm ci
         working-directory: frontend
+      - name: TypeScript 类型检查
+        run: npx vue-tsc --noEmit
+        working-directory: frontend
       - name: 构建前端
         run: npm run build
         working-directory: frontend

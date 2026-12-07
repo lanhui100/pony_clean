@@ -3,57 +3,23 @@ import { listen } from '@tauri-apps/api/event'
 import { computed, ref, onMounted } from 'vue'
 import { humanizeError } from '../lib/humanizeError'
 
-/**
- * 后端 `SafetyLevel` 序列化为小写（`#[serde(rename_all = "lowercase")]`）。
- * level 类型化为联合类型后，大写 'Confirm' 比较会触发 TS2367 编译错误，
- * 这是 TASK-028 P0（大小写判断恒真导致一键清理误删 Confirm 级）的编译期回归门禁。
- */
-export type SafetyLevel = 'safe' | 'confirm' | 'forbidden'
-
-export interface CleanItem {
-  path: string
-  size_bytes: number
-  level: SafetyLevel
-  category: string
-  /** 所属扫描目标的中文描述（如「旧驱动备份」），高级区按目标语义分组展示用 */
-  label?: string
-}
-
-export interface DeleteResult {
-  success: number
-  failed: number
-  errors: string[]
-}
-
-export interface CategorySummary {
-  files: number
-  bytes: number
-}
-
-export interface CleanLogEntry {
-  timestamp: string
-  total_files: number
-  total_bytes: number
-  success: number
-  failed: number
-  errors: string[]
-  by_category: Record<string, CategorySummary>
-}
-
-export interface CleanLogSummary {
-  entries: CleanLogEntry[]
-}
-
-export interface ScanWarningPayload {
-  type: string
-  target_id?: string
-  items?: number
-  path?: string
-  pattern?: string
-  service?: string
-  reason?: string
-  count?: number
-  first_error?: string
+import type {
+  SafetyLevel,
+  CleanItem,
+  DeleteResult,
+  CategorySummary,
+  CleanLogEntry,
+  CleanLogSummary,
+  ScanWarningPayload,
+} from '../types/ipc'
+export type {
+  SafetyLevel,
+  CleanItem,
+  DeleteResult,
+  CategorySummary,
+  CleanLogEntry,
+  CleanLogSummary,
+  ScanWarningPayload,
 }
 
 export type ScanState = 'idle' | 'scanning' | 'done' | 'cancelled' | 'error' | 'deleting'
