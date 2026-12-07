@@ -47,6 +47,7 @@ impl BackdropMode {
 
 /// Windows DWM 能力分档（按 OS Build 号判定）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[allow(dead_code)]
 pub enum WindowsTier {
     /// Build >= 22621：完整支持原生圆角与 `DWMWA_SYSTEMBACKDROP_TYPE`
     Win11_22H2Plus,

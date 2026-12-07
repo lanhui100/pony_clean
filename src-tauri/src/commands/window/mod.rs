@@ -109,7 +109,9 @@ const MONITOR_DEFAULTTONEAREST: u32 = 2;
 
 /// ─── 窗口逻辑尺寸常量（与 tauri.conf.json / windowMorphConfig.ts 保持唯一一致） ───
 /// 控制中心窗口（`island`）逻辑尺寸
+#[allow(dead_code)]
 pub const CONTROL_CENTER_W: i32 = 460;
+#[allow(dead_code)]
 pub const CONTROL_CENTER_H: i32 = 560;
 /// 顶边灵动岛透明画布（`capsule`）逻辑尺寸（含四周 CSS 投影边距）
 pub const CAPSULE_CANVAS_W: i32 = 420;
