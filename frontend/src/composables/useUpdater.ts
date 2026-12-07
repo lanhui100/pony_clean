@@ -1,3 +1,4 @@
+import type { AppConfig } from '../types/ipc'
 import { ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { check } from '@tauri-apps/plugin-updater'
@@ -46,7 +47,7 @@ let inited = false
 
 export async function loadAutoUpdateConfig() {
   try {
-    const cfg = await invoke<{ auto_update?: boolean }>('get_config')
+    const cfg = await invoke<AppConfig>('get_config')
     autoUpdateEnabled.value = cfg.auto_update ?? true
   } catch {
     // 保持默认

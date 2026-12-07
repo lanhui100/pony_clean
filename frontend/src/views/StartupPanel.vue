@@ -7,17 +7,7 @@ import { Switch } from '../components/ui/switch'
 import { Toast } from '../components/ui/toast'
 import { humanizeInvokeError } from '../lib/humanizeError'
 
-interface StartupItem {
-  name: string
-  command: string
-  exe_path: string
-  source: 'registry_user' | 'registry_machine' | 'folder_user' | 'folder_machine'
-  requires_admin: boolean
-  enabled: boolean
-  icon: string | null
-  reg_name?: string | null
-  expand_sz?: boolean
-}
+import type { StartupItem } from '../types/ipc'
 
 const SOURCE_LABELS: Record<StartupItem['source'], string> = {
   registry_user: '用户注册表',

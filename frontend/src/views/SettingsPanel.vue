@@ -23,32 +23,7 @@ import {
   installUpdate,
 } from '../composables/useUpdater'
 
-interface AppConfig {
-  alert_cpu_pct: number
-  alert_mem_pct: number
-  autostart: boolean
-  auto_update: boolean
-}
-
-interface CustomTarget {
-  id: string
-  path: string
-  level: 'safe' | 'confirm' | 'forbidden'
-  category: string
-  description: string
-  enabled: boolean
-}
-
-interface CleanConfig {
-  version?: number
-  disabled_target_ids: string[]
-  disabled_targets: string[]
-  custom_exclude_paths: string[]
-  per_target_config: Record<string, unknown>
-  custom_targets: CustomTarget[]
-  /** TASK-028：磁盘分析参数（旧配置缺失为 null，UI 回退默认 100/3） */
-  disk_scan?: { min_bytes_mb?: number | null; dir_depth?: number | null } | null
-}
+import type { AppConfig, CleanConfig, CustomTarget } from '../types/ipc'
 
 const CATEGORY_OPTIONS = [
   { value: 'temp', label: '临时文件' },

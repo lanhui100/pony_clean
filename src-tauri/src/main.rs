@@ -248,8 +248,6 @@ fn main() {
             commands::window::quit_app,
             commands::window::set_island_expanded,
             commands::window::get_system_idle_ms,
-            commands::window::start_edge_cursor_detect,
-            commands::window::stop_edge_cursor_detect,
             commands::window::set_capsule_geometry,
             commands::window::refresh_window_shadow,
             commands::window::get_monitor_work_area,
