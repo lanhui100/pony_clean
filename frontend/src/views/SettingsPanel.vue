@@ -23,7 +23,7 @@ import {
   installUpdate,
 } from '../composables/useUpdater'
 
-import type { AppConfig, CleanConfig, CustomTarget } from '../types/ipc'
+import type { AppConfig, CustomTarget } from '../types/ipc'
 
 const CATEGORY_OPTIONS = [
   { value: 'temp', label: '临时文件' },
@@ -136,17 +136,12 @@ onMounted(async () => {
     memPct.value = cfg.alert_mem_pct || 85
     autostart.value = cfg.autostart ?? false
     autoUpdateEnabled.value = cfg.auto_update ?? true
+    customTargets.value = cfg.custom_targets ?? []
+    // TASK-028：旧配置 disk_scan 缺失/null → 回退默认
+    minBytesMb.value = cfg.disk_scan?.min_bytes_mb ?? 100
+    dirDepth.value = cfg.disk_scan?.dir_depth ?? 3
   } catch {
     // 使用默认值
-  }
-  try {
-    const cleanCfg = await invoke<CleanConfig>('get_clean_config')
-    customTargets.value = cleanCfg.custom_targets ?? []
-    // TASK-028：旧配置 disk_scan 缺失/null → 回退默认
-    minBytesMb.value = cleanCfg.disk_scan?.min_bytes_mb ?? 100
-    dirDepth.value = cleanCfg.disk_scan?.dir_depth ?? 3
-  } catch {
-    // 无清理配置
   }
   loading.value = false
 })
@@ -195,21 +190,16 @@ async function handleSave() {
   saving.value = true
   savedMsg.value = ''
   try {
-    await invoke('set_config', {
-      config: {
-        alert_cpu_pct: cpuPct.value,
-        alert_mem_pct: memPct.value,
-        autostart: autostart.value,
-        auto_update: autoUpdateEnabled.value,
-      },
-    })
+    // 统一读取现有配置并合并更新全部字段（单配置唯一真源）
+    const cfg = await invoke<AppConfig>('get_config')
+    cfg.alert_cpu_pct = cpuPct.value
+    cfg.alert_mem_pct = memPct.value
+    cfg.autostart = autostart.value
+    cfg.auto_update = autoUpdateEnabled.value
+    cfg.custom_targets = customTargets.value
+    cfg.disk_scan = { min_bytes_mb: minBytesMb.value, dir_depth: dirDepth.value }
+    await invoke('set_config', { config: cfg })
     setAlertThresholds(cpuPct.value, memPct.value)
-
-    // 保存清理配置（保留原有字段，更新自定义目标 + TASK-028 扫描参数）
-    const cleanCfg = await invoke<CleanConfig>('get_clean_config')
-    cleanCfg.custom_targets = customTargets.value
-    cleanCfg.disk_scan = { min_bytes_mb: minBytesMb.value, dir_depth: dirDepth.value }
-    await invoke('save_clean_config', { config: cleanCfg })
 
     savedMsg.value = '✓ 已保存'
     if (savedTimer) clearTimeout(savedTimer)

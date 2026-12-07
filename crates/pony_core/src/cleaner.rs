@@ -271,10 +271,35 @@ pub struct CustomTarget {
 }
 
 /// 用户配置
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+fn default_alert_cpu_pct() -> u8 {
+    80
+}
+
+fn default_alert_mem_pct() -> u8 {
+    85
+}
+
+fn default_auto_update() -> bool {
+    true
+}
+
+/// 统一应用与清理配置（唯一真源：%LOCALAPPDATA%\PonyClean\config.json）
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PonyConfig {
     #[serde(default)]
     pub version: Option<u32>,
+    /// CPU 告警阈值（百分比）
+    #[serde(default = "default_alert_cpu_pct")]
+    pub alert_cpu_pct: u8,
+    /// 内存告警阈值（百分比）
+    #[serde(default = "default_alert_mem_pct")]
+    pub alert_mem_pct: u8,
+    /// 开机自启
+    #[serde(default)]
+    pub autostart: bool,
+    /// 自动更新：定时检查新版本并自动下载安装（默认开启）
+    #[serde(default = "default_auto_update")]
+    pub auto_update: bool,
     #[serde(default)]
     pub disabled_target_ids: Vec<String>,
     #[serde(default)]
@@ -288,6 +313,24 @@ pub struct PonyConfig {
     /// 磁盘分析参数（TASK-028）：大文件阈值与目录占用分解层数，缺失时使用默认值
     #[serde(default)]
     pub disk_scan: Option<DiskScanConfig>,
+}
+
+impl Default for PonyConfig {
+    fn default() -> Self {
+        Self {
+            version: None,
+            alert_cpu_pct: default_alert_cpu_pct(),
+            alert_mem_pct: default_alert_mem_pct(),
+            autostart: false,
+            auto_update: default_auto_update(),
+            disabled_target_ids: Vec::new(),
+            disabled_targets: Vec::new(),
+            custom_exclude_paths: Vec::new(),
+            per_target_config: HashMap::new(),
+            custom_targets: Vec::new(),
+            disk_scan: None,
+        }
+    }
 }
 
 /// 磁盘分析扫描参数（TASK-028），全部字段可选、缺失时取默认值

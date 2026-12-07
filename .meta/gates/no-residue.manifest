@@ -9,3 +9,10 @@ start_edge_cursor_detect	frontend/src
 stop_edge_cursor_detect	crates
 stop_edge_cursor_detect	src-tauri
 stop_edge_cursor_detect	frontend/src
+# 2026-12-06 PR-B 单配置收口移除平行 IPC
+get_clean_config	crates
+get_clean_config	src-tauri
+get_clean_config	frontend/src
+save_clean_config	crates
+save_clean_config	src-tauri
+save_clean_config	frontend/src

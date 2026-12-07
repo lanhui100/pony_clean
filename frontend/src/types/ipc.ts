@@ -3,13 +3,6 @@
  * 字段命名严格与 Rust `serde` 序列化契约对齐。
  */
 
-export interface AppConfig {
-  alert_cpu_pct: number
-  alert_mem_pct: number
-  autostart: boolean
-  auto_update: boolean
-}
-
 /**
  * 后端 `SafetyLevel` 序列化为小写（`#[serde(rename_all = "lowercase")]`）。
  * level 类型化为联合类型后，大写 'Confirm' 比较会触发 TS2367 编译期拦截。
@@ -25,8 +18,13 @@ export interface CustomTarget {
   enabled: boolean
 }
 
-export interface CleanConfig {
+/** 统一应用与清理配置（与后端 pony_core::cleaner::PonyConfig 对齐） */
+export interface AppConfig {
   version?: number
+  alert_cpu_pct: number
+  alert_mem_pct: number
+  autostart: boolean
+  auto_update: boolean
   disabled_target_ids: string[]
   disabled_targets: string[]
   custom_exclude_paths: string[]
