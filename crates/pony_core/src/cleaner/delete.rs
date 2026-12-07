@@ -505,3 +505,8 @@ pub fn empty_recycle_bin() -> Result<(), String> {
         }
     }
 }
+
+#[cfg(not(windows))]
+fn delete_file_delayed_windows(_path: &Path) -> Result<(), String> {
+    Err("delayed delete is only supported on Windows".to_string())
+}

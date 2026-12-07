@@ -48,8 +48,8 @@
       {
         "label": "capsule",
         "title": "",
-        "width": 166,
-        "height": 44,
+        "width": 420,
+        "height": 72,
         "resizable": false,
         "decorations": false,
         "shadow": false,
@@ -62,8 +62,8 @@
       {
         "label": "island",
         "title": "",
-        "width": 315,
-        "height": 100,
+        "width": 460,
+        "height": 560,
         "resizable": false,
         "decorations": false,
         "shadow": false,

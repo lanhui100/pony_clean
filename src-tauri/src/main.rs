@@ -2,6 +2,7 @@
 
 mod commands;
 
+use commands::ai::AiState;
 use commands::cleaner::CleanerState;
 use commands::disk::DiskState;
 use commands::monitor::MonitorState;
@@ -20,6 +21,7 @@ fn toggle_main_window(app: &tauri::AppHandle) {
     if let Some(island) = app.get_webview_window("island") {
         let _ = island.hide();
     }
+    let _ = app.emit_to("capsule", "island-collapse-request", ());
     if let Some(capsule) = app.get_webview_window("capsule") {
         if capsule.is_visible().unwrap_or(false) {
             let _ = capsule.hide();
@@ -30,36 +32,18 @@ fn toggle_main_window(app: &tauri::AppHandle) {
     }
 }
 
-/// 为灵动岛窗口应用「毛玻璃」（HWND 层级，SWCA 原生 API）。
+/// 为控制中心窗口（`island`）应用 Win11 Fluent 2 原生圆角与背景材质（Acrylic / Mica Alt）。
 ///
-/// 层级说明：Windows 毛玻璃是窗口级效果，CSS backdrop-filter 无法模糊
-/// 窗口背后的桌面，必须对 HWND 调用系统 API。
-/// SPEC-029 修订：此前用 DwmEnableBlurBehindWindow（区域化 hRgnBlur）在透明
-/// WebView2 窗口上实测**不出毛玻璃**（接口返回成功但无效果），面板变为透明。
-/// 恢复 SWCA（ACCENT_ENABLE_ACRYLICBLURBEHIND）——这是本透明窗口上历史验证
-/// 真正生效的方案（TASK-022）。形状统一由圆角 Region + CSS 圆角壳层负责；
-/// SWCA 染色取接近面板深色的低饱和值。
-///
-/// 失败时回退 Blur，再失败回退 CSS 拟态玻璃。
+/// 内部按系统 Build 号自动分档：Win11 22H2+ 走原生 DWM 圆角 + `DWMWA_SYSTEMBACKDROP_TYPE`；
+/// Win11 21H2 走原生圆角 + SWCA 兜底；Win10 优雅降级为前端 CSS 圆角半透明深色卡片。
 fn apply_island_vibrancy(app: &tauri::AppHandle) {
     #[cfg(target_os = "windows")]
     {
-        use commands::window::{apply_acrylic_swca, apply_blur_swca, get_hwnd_for_label};
-        if let Some(hwnd) = get_hwnd_for_label(app, "island") {
-            // RGBA 着色：接近主题深色 hsl(30 12% 9%)，alpha 145 兼顾模糊透出与可读性
-            match apply_acrylic_swca(hwnd, (26, 24, 21, 145)) {
-                Ok(()) => eprintln!("[PonyClean] Acrylic applied to island window"),
-                Err(e) => {
-                    eprintln!("[PonyClean] Acrylic failed, falling back to Blur: {}", e);
-                    match apply_blur_swca(hwnd, (26, 24, 21, 135)) {
-                        Ok(()) => eprintln!("[PonyClean] Blur applied to island window"),
-                        Err(e2) => eprintln!(
-                            "[PonyClean] Blur failed too (fallback to CSS glass): {}",
-                            e2
-                        ),
-                    }
-                }
-            }
+        use commands::window::{BackdropMode, apply_fluent2_backdrop, get_hwnd_for_label};
+        if let Some(hwnd) = get_hwnd_for_label(app, "island")
+            && let Err(e) = apply_fluent2_backdrop(hwnd, BackdropMode::Acrylic)
+        {
+            eprintln!("[PonyClean] Fluent 2 backdrop failed (fallback to CSS glass): {e}");
         }
     }
     #[cfg(not(target_os = "windows"))]
@@ -130,10 +114,15 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
 }
 
 fn main() {
-    // 提权子进程模式：由 startup_item_elevated 以管理员身份启动，
-    // 执行关闭/打开自启动后写入结果文件并退出（不创建任何窗口）
+    // 提权子进程早期分发：不创建任何窗口，执行后立即退出
     {
         let args: Vec<String> = std::env::args().collect();
+        // 单次 UAC 瘦身/回滚事务入口（SPEC-038）
+        if args.len() >= 3 && args[1] == "--elevated-tx" {
+            let code = commands::debloat::run_elevated_tx_entry(&args[2]);
+            std::process::exit(code);
+        }
+        // 自启动项管理员提权入口
         if args.len() >= 5 && args[1] == "--elevated-startup" {
             let code = pony_core::startup::run_elevated_startup(&args[2], &args[3], &args[4]);
             std::process::exit(code);
@@ -184,6 +173,7 @@ fn main() {
                 cancel_flag: Arc::new(Mutex::new(None)),
                 scan_root: Arc::new(Mutex::new(None)),
             });
+            app.manage(AiState::new());
 
             if let Err(e) = setup_tray(app) {
                 eprintln!("[PonyClean] Failed to setup tray: {}", e);
@@ -200,11 +190,11 @@ fn main() {
                 eprintln!("[PonyClean] Failed to install hit-test subclass: {}", e);
             }
 
-            // 灵动岛毛玻璃：HWND 层级 Acrylic（DWM 合成），必须在 hit-test 之后应用
+            // 控制中心材质：Win11 原生 DWM 圆角 + Acrylic/Mica Alt，必须在 hit-test 之后应用
             apply_island_vibrancy(app.handle());
 
             // 延迟二次清理标题栏：Tauri/WebView2 可能在窗口显示后重置窗口样式
-            // （decorations 处理、WebView 初始化等），500ms 后强制再清理一次。
+            // （decorations 处理、WebView 初始化等），800ms 后强制再清理一次。
             {
                 let app = app.handle().clone();
                 std::thread::spawn(move || {
@@ -244,10 +234,9 @@ fn main() {
             commands::disk::cancel_disk_scan,
             commands::disk::delete_large_files,
             commands::window::quit_app,
-            commands::window::set_island_expanded,
             commands::window::get_system_idle_ms,
-            commands::window::set_capsule_geometry,
-            commands::window::refresh_window_shadow,
+            commands::window::set_capsule_hit_rect,
+            commands::window::set_island_backdrop,
             commands::window::get_monitor_work_area,
             commands::window::log_frontend,
             commands::config::get_config,
@@ -255,6 +244,26 @@ fn main() {
             commands::startup::list_startup_items,
             commands::startup::disable_startup_item,
             commands::startup::enable_startup_item,
+            commands::debloat::list_debloat_rules,
+            commands::debloat::apply_debloat_rules,
+            commands::debloat::rollback_debloat_snapshot,
+            commands::debloat::rollback_debloat_rule,
+            commands::debloat::list_debloat_snapshots,
+            commands::debloat::check_debloat_drift,
+            commands::ai::ai_list_provider_presets,
+            commands::ai::ai_get_config,
+            commands::ai::ai_save_profile,
+            commands::ai::ai_delete_profile,
+            commands::ai::ai_set_enabled,
+            commands::ai::ai_set_active_profile,
+            commands::ai::ai_fetch_models,
+            commands::ai::ai_test_connection,
+            commands::ai::ai_preview_redacted_context,
+            commands::ai::ai_send_prompt,
+            commands::ai::ai_cancel,
+            commands::ai::ai_approve_plan,
+            commands::ai::ai_reject_plan,
+            commands::ai::ai_revert_plan,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/pony_core",
+    "crates/pony_ai",
     "src-tauri",
 ]
 

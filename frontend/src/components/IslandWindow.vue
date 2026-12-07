@@ -1,34 +1,38 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { emitTo, listen, type UnlistenFn } from '@tauri-apps/api/event'
-import { invoke } from '@tauri-apps/api/core'
 import { motion } from 'motion-v'
 import TitleBar from '@/components/TitleBar.vue'
+import AiDrawer from '@/components/AiDrawer.vue'
 import MonitorPanel from '@/views/MonitorPanel.vue'
 import SpacePanel from '@/views/SpacePanel.vue'
-import StartupPanel from '@/views/StartupPanel.vue'
+import OptimizePanel from '@/views/OptimizePanel.vue'
 import SettingsPanel from '@/views/SettingsPanel.vue'
 import { initUpdater, disposeUpdater } from '@/composables/useUpdater'
+import { useDebloat } from '@/composables/useDebloat'
+import { useAi } from '@/composables/useAi'
 
 const activeTab = ref('monitor')
 const searchQuery = ref('')
 const visible = ref(false)
-const expanded = ref(false)
+const pinned = ref(false)
 const islandWindow = getCurrentWindow()
+
+const { driftCount } = useDebloat()
+const { aiEnabled, drawerOpen, loadConfig: loadAiConfig, toggleDrawer, closeDrawer } = useAi()
+
 let unlistenEnter: UnlistenFn | null = null
 let unlistenLeave: UnlistenFn | null = null
-let shrinkFallback: ReturnType<typeof setTimeout> | null = null
+let unlistenFocusChanged: UnlistenFn | null = null
+let enteredAtMs = 0
 
-// 胶囊仅贴顶边：island 始终从上方滑入
-const islandInitial = computed(() => ({ x: 0, y: -120, opacity: 0 }))
+const islandInitial = computed(() => ({ y: -18, opacity: 0, scale: 0.97 }))
 
-// 收起：向顶边胶囊收缩（scaleY 折叠 + 淡出），transform-origin 顶边居中，
-// 与胶囊顶边对齐，视觉上「面板缩回胶囊」；展开：从上方滑入（spring）
 const islandAnimate = computed(() =>
   visible.value
-    ? { x: 0, y: 0, opacity: 1, scaleY: 1 }
-    : { x: 0, y: 0, opacity: 0, scaleY: 0.12 },
+    ? { y: 0, opacity: 1, scale: 1 }
+    : { y: -12, opacity: 0, scale: 0.97 },
 )
 
 const prefersReducedMotion =
@@ -38,47 +42,19 @@ const prefersReducedMotion =
 const islandTransition = computed(() => {
   if (prefersReducedMotion) return { duration: 0.001 }
   if (visible.value) {
-    return { type: 'spring' as const, stiffness: 250, damping: 20, mass: 0.8 }
+    return { type: 'spring' as const, stiffness: 320, damping: 26, mass: 0.78 }
   }
-  // 收起动画比进入更快（exit-faster-than-enter），缩放折叠向顶边
-  return { duration: 0.22, ease: 'easeIn' as const }
+  return { duration: 0.16, ease: 'easeIn' as const }
 })
 
-function notifyCapsule(event: string) {
-  emitTo('capsule', event).catch(() => {})
-}
+watch(pinned, (val) => {
+  emitTo('capsule', 'island-pin-changed', { pinned: val }).catch(() => {})
+})
 
-async function syncWindowSize() {
-  try {
-    await invoke('set_island_expanded', { expanded: expanded.value })
-  } catch (e) {
-    console.warn('set_island_expanded failed:', e)
-  }
-}
-
-/**
- * 收起动画完成后再把窗口切回概要态高度——避免「先切物理高度、后播动画」
- * 造成的硬裁剪残影（SPEC-029）。
- * motion-v complete 在进入极早期可能不派发（P2-1），加一个兜底定时器，
- * 保证 expanded 标记最终被清（幂等；下次展开 set_island_expanded(true) 自愈）。
- */
 function onIslandAnimComplete() {
-  if (!visible.value && expanded.value) {
-    expanded.value = false
-    syncWindowSize()
+  if (!visible.value) {
+    emitTo('capsule', 'island-leave-done').catch(() => {})
   }
-  if (shrinkFallback) {
-    clearTimeout(shrinkFallback)
-    shrinkFallback = null
-  }
-}
-
-function scheduleShrinkFallback() {
-  if (shrinkFallback) clearTimeout(shrinkFallback)
-  shrinkFallback = setTimeout(() => {
-    shrinkFallback = null
-    onIslandAnimComplete()
-  }, 600)
 }
 
 function onScanStart() {
@@ -89,17 +65,35 @@ function onScanEnd() {
   emitTo('capsule', 'scan-state-changed', { scanning: false }).catch(() => {})
 }
 
+function handleOpenSettingsFromAi() {
+  closeDrawer()
+  activeTab.value = 'settings'
+}
+
+function handleBlurCollapse() {
+  if (!visible.value || pinned.value || islandDragGrabbing.value) return
+  // 展开瞬间 160ms 内忽略窗口切换导致的失焦抖动
+  if (Date.now() - enteredAtMs < 160) return
+  emitTo('capsule', 'island-blur').catch(() => {})
+}
+
+function onKeyDown(e: KeyboardEvent) {
+  if (e.key !== 'Escape' || !visible.value) return
+  if (drawerOpen.value) {
+    closeDrawer()
+    return
+  }
+  const active = document.activeElement as HTMLElement | null
+  if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) {
+    active.blur()
+  }
+  emitTo('capsule', 'island-collapse-request').catch(() => {})
+}
+
 /** 交互元素（按钮/输入/勾选/滚动等）上不触发拖动 */
 const DRAG_IGNORE =
   'button, a, input, select, textarea, [role="button"], [role="checkbox"], [data-drag-ignore]'
 
-/**
- * 面板态水平拖动：按住面板空白处（非交互元素）沿顶边拖动，
- * 胶囊+面板同步移动（由 capsule 窗口执行定位）。mousedown 后在本窗口
- * document 上监听 move/up（WebView2 隐式鼠标捕获保证移出窗口仍持续），
- * 位移经事件转发给 capsule（screenX 为逻辑 CSS px，capsule 端按 DPR 换算）。
- */
-/** 面板态拖动中光标状态（空白处按住 → 抓手） */
 const islandDragGrabbing = ref(false)
 
 function onIslandDragStart(e: MouseEvent) {
@@ -123,33 +117,44 @@ function onIslandDragStart(e: MouseEvent) {
 
 onMounted(async () => {
   await islandWindow.setDecorations(false).catch(() => {})
-  // 阴影由 CSS box-shadow 画在窗口阴影边距内（SPEC-029），禁用原生阴影
-  await islandWindow.setShadow(false).catch(() => {})
-  // 注意：不清除 window effects — Rust 侧已对 HWND 应用 SWCA Acrylic 毛玻璃
-  // （apply_island_vibrancy，ACCENT_ENABLE_ACRYLICBLURBEHIND）
 
-  unlistenEnter = await listen('island-enter', () => {
+  unlistenEnter = await listen<{ targetTab?: string; pinned?: boolean }>('island-enter', (e) => {
+    if (e.payload?.targetTab) {
+      activeTab.value = e.payload.targetTab === 'optimize' ? 'startup' : e.payload.targetTab
+    }
+    if (typeof e.payload?.pinned === 'boolean') {
+      pinned.value = e.payload.pinned
+    }
+    enteredAtMs = Date.now()
     visible.value = true
-    expanded.value = true
-    syncWindowSize()
   })
+
   unlistenLeave = await listen('island-leave', () => {
     visible.value = false
-    // expanded/物理高度切换延迟到收起动画完成（onIslandAnimComplete / 兜底）
-    scheduleShrinkFallback()
   })
+
+  unlistenFocusChanged = await islandWindow
+    .onFocusChanged(({ payload: focused }) => {
+      if (!focused) handleBlurCollapse()
+    })
+    .catch(() => null)
+
+  window.addEventListener('blur', handleBlurCollapse)
+  window.addEventListener('keydown', onKeyDown)
 
   await nextTick()
   await new Promise<void>((resolve) => setTimeout(resolve, 0))
 
-  // 自动更新：启动定时检查（首次 3 秒后提示角标，之后周期检查）
   initUpdater()
+  void loadAiConfig()
 })
 
 onUnmounted(() => {
   unlistenEnter?.()
   unlistenLeave?.()
-  if (shrinkFallback) clearTimeout(shrinkFallback)
+  unlistenFocusChanged?.()
+  window.removeEventListener('blur', handleBlurCollapse)
+  window.removeEventListener('keydown', onKeyDown)
   disposeUpdater()
 })
 </script>
@@ -166,34 +171,38 @@ onUnmounted(() => {
       :animate="islandAnimate"
       :transition="islandTransition"
       :on-animation-complete="onIslandAnimComplete"
-      @mouseenter="notifyCapsule('island-pointer-enter')"
-      @mouseleave="notifyCapsule('island-pointer-leave')"
-      @mousemove="notifyCapsule('island-user-activity')"
-      @mousedown="notifyCapsule('island-user-activity')"
     >
-      <!-- 光晕装饰：模拟环境光折射（借鉴 blur_win 的 Glow 方案） -->
+      <!-- 香槟金环境光折射层 -->
       <div class="glow glow-1" />
       <div class="glow glow-2" />
 
-      <!-- 内容卡片：与壳层同一圆角形状，单一面板观感 -->
+      <!-- 内容主卡（460×560 Win11 Fluent 2 圆角布局） -->
       <div class="island-card">
-        <div class="flex h-full w-full">
+        <div class="relative flex h-full w-full">
           <TitleBar
-            v-model:activeTab="activeTab"
-            v-model:searchQuery="searchQuery"
+            v-model:active-tab="activeTab"
+            v-model:search-query="searchQuery"
+            v-model:pinned="pinned"
+            :drift-count="driftCount"
+            :ai-enabled="aiEnabled"
+            :ai-drawer-open="drawerOpen"
+            @toggle-ai-drawer="toggleDrawer"
           />
           <div class="flex min-w-0 flex-1 flex-col overflow-hidden">
-            <main class="flex-1 overflow-hidden px-4 pb-4 pt-2">
+            <main class="flex-1 overflow-hidden px-4 pb-4 pt-3">
               <MonitorPanel v-if="activeTab === 'monitor'" :search="searchQuery" />
               <SpacePanel
                 v-else-if="activeTab === 'cleaner'"
                 @scan-start="onScanStart"
                 @scan-end="onScanEnd"
               />
-              <StartupPanel v-else-if="activeTab === 'startup'" />
+              <OptimizePanel v-else-if="activeTab === 'startup'" />
               <SettingsPanel v-else />
             </main>
           </div>
+
+          <!-- AI 副驾抽屉（仅在 aiEnabled 为真且用户主动打开时展示） -->
+          <AiDrawer v-if="aiEnabled" @open-settings="handleOpenSettingsFromAi" />
         </div>
       </div>
     </motion.div>
@@ -206,11 +215,9 @@ onUnmounted(() => {
   position: relative;
 }
 
-/* ─── 玻璃壳层：占满整个窗口（面板即窗口），**方角** ───
-   面板即窗口（SPEC-029 终版，用户裁决）：SWCA Acrylic 毛玻璃铺满整个方形
-   窗口且不被 Region 裁剪——若 CSS/Region 圆角，四角会露出底层 SWCA 的直角
-   毛玻璃（"两层不重叠"）。故面板整体**方角**：SWCA = CSS = Region 三者方角
-   彻底一致，无分层。外阴影由原生 DWM（CS_DROPSHADOW）按方角 Region 投影。 */
+/* ─── Win11 Fluent 2 控制中心壳层（460×560，原生 DWMWCP_ROUND + Acrylic/Mica Alt） ───
+   Win11 22H2+ 由 Rust DWM 提供原生抗锯齿圆角、柔和阴影与系统级 Acrylic/Mica Alt；
+   Win10 降级路径由此处 12px CSS 圆角与轻薄暗色玻璃承接，避免重复叠加硬边框。 */
 .island-shell {
   position: absolute;
   inset: 0;
@@ -219,62 +226,52 @@ onUnmounted(() => {
   isolation: isolate;
   will-change: transform, opacity;
   transform-origin: top center;
+  border-radius: 12px;
   overflow: hidden;
-  /* ① 玻璃渐变基底：白色透层 + 暖色径向光晕（低饱和香槟色，胶囊态） */
   background:
     linear-gradient(
-      135deg,
-      rgba(255, 255, 255, 0.06),
-      rgba(255, 255, 255, 0.02) 42%,
-      rgba(255, 255, 255, 0.04)
+      140deg,
+      rgba(255, 255, 255, 0.05),
+      rgba(255, 255, 255, 0.015) 45%,
+      rgba(255, 255, 255, 0.03)
     ),
-    radial-gradient(circle at 18% 12%, rgba(214, 178, 122, 0.08), transparent 32%),
-    radial-gradient(circle at 85% 18%, rgba(214, 178, 122, 0.05), transparent 26%);
-  /* ② 边框 + 顶部内高光（外阴影由原生 DWM 提供） */
-  border: 1px solid rgba(255, 255, 255, 0.10);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10);
-  /* ③ 背景模糊（辅助；真实桌面毛玻璃由 Rust 的 SWCA Acrylic 提供） */
-  backdrop-filter: blur(30px) saturate(1.4);
-  -webkit-backdrop-filter: blur(30px) saturate(1.4);
+    radial-gradient(circle at 16% 10%, rgba(214, 178, 122, 0.09), transparent 36%),
+    radial-gradient(circle at 86% 16%, rgba(214, 178, 122, 0.05), transparent 28%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09);
 }
 
-/* 光晕装饰（被壳层圆角裁剪） */
 .glow {
   position: absolute;
   border-radius: 9999px;
   pointer-events: none;
   z-index: 0;
-  filter: blur(40px);
+  filter: blur(44px);
 }
+
 .glow-1 {
-  width: 120px;
-  height: 120px;
-  left: 24px;
+  width: 148px;
+  height: 148px;
+  left: 28px;
   top: 12px;
-  background: rgba(214, 178, 122, 0.10);
+  background: rgba(214, 178, 122, 0.11);
 }
+
 .glow-2 {
-  width: 140px;
-  height: 140px;
-  right: 12px;
+  width: 168px;
+  height: 168px;
+  right: 16px;
   bottom: 24px;
   background: rgba(196, 152, 102, 0.07);
 }
 
-/* ─── 内容层：与壳层同形（方角）───
-   半透明深色渐变，让窗口级 Acrylic 毛玻璃透出（alpha 不宜过高，否则遮住模糊）；
-   0.62/0.55 为毛玻璃观感平衡值。方角与 SWCA/CSS 壳层一致，四角无分层。 */
+/* 轻薄暗色遮罩，保证在原生 Acrylic/Mica 与 Win10 降级下均具高对比度可读性 */
 .island-card {
   position: absolute;
   inset: 0;
   z-index: 1;
+  border-radius: 12px;
   overflow: hidden;
-  background:
-    linear-gradient(180deg, hsl(30 12% 9% / 0.62), hsl(30 8% 7% / 0.55));
-}
-
-.island-card > * {
-  position: relative;
-  z-index: 1;
+  background: rgba(17, 17, 20, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.09);
 }
 </style>

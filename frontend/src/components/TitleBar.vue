@@ -1,124 +1,159 @@
 <script setup lang="ts">
-import { ref, watch, nextTick, onUnmounted } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { emitTo } from '@tauri-apps/api/event'
-import { Activity, ChevronUp, HardDrive, Rocket, Search, Settings, X } from 'lucide-vue-next'
+import {
+  Activity,
+  ChevronUp,
+  HardDrive,
+  Pin,
+  PinOff,
+  Rocket,
+  Settings,
+  Sparkles,
+  X,
+} from 'lucide-vue-next'
 import { updateBadgeVisible, updateVersion } from '@/composables/useUpdater'
 
 const props = defineProps<{
   activeTab: string
   searchQuery: string
+  pinned?: boolean
+  driftCount?: number
+  aiEnabled?: boolean
+  aiDrawerOpen?: boolean
 }>()
 
 const emit = defineEmits<{
   (e: 'update:activeTab', value: string): void
   (e: 'update:searchQuery', value: string): void
+  (e: 'update:pinned', value: boolean): void
+  (e: 'toggle-ai-drawer'): void
 }>()
 
 const navItems = [
-  { value: 'monitor', icon: Activity, label: '监控' },
-  { value: 'cleaner', icon: HardDrive, label: '清理' },
-  { value: 'startup', icon: Rocket, label: '启动项' },
+  { value: 'monitor', icon: Activity, label: '资源' },
+  { value: 'cleaner', icon: HardDrive, label: '空间' },
+  { value: 'startup', icon: Rocket, label: '瘦身' },
   { value: 'settings', icon: Settings, label: '设置' },
 ]
 
-const showSearch = ref(false)
-const localSearch = ref('')
-const searchInputRef = ref<HTMLInputElement>()
-let searchTimer: ReturnType<typeof setTimeout> | null = null
-
-watch(localSearch, (val) => {
-  if (searchTimer) clearTimeout(searchTimer)
-  if (showSearch.value) {
-    searchTimer = setTimeout(() => {
-      emit('update:searchQuery', val.trim())
-    }, 300)
+function itemTooltip(item: { value: string; label: string }): string {
+  if (item.value === 'settings' && updateBadgeVisible.value) {
+    return `${item.label}（有可用更新 ${updateVersion.value}）`
   }
-})
-
-onUnmounted(() => {
-  if (searchTimer) clearTimeout(searchTimer)
-})
-
-function toggleSearch() {
-  if (showSearch.value) {
-    showSearch.value = false
-    localSearch.value = ''
-    emit('update:searchQuery', '')
-  } else {
-    showSearch.value = true
-    nextTick(() => searchInputRef.value?.focus())
+  if (item.value === 'startup' && (props.driftCount ?? 0) > 0) {
+    return `${item.label}（检测到 ${props.driftCount} 项配置漂移）`
   }
+  return item.label
 }
 
-function handleEnter() {
-  if (searchTimer) clearTimeout(searchTimer)
-  emit('update:searchQuery', localSearch.value.trim())
-}
-
-function handleEscape() {
-  showSearch.value = false
-  localSearch.value = ''
-  emit('update:searchQuery', '')
-}
-
-function handleBlur() {
-  if (!localSearch.value) {
-    showSearch.value = false
-    emit('update:searchQuery', '')
-  }
+function togglePinned() {
+  emit('update:pinned', !props.pinned)
 }
 
 async function handleClose() {
   await invoke('quit_app')
 }
 
-/** 收起到胶囊态：通知胶囊窗口执行 hideIsland（扫描等后台任务不中断） */
+/** 收起控制中心（扫描等后台任务不中断） */
 function collapseToCapsule() {
   emitTo('capsule', 'island-collapse-request').catch(() => {})
 }
 </script>
 
 <template>
-  <!-- Left icon sidebar for compact island -->
-  <div class="sidebar flex flex-col items-center py-2 gap-1 border-r border-white/10 w-[42px] shrink-0">
+  <!-- Left icon rail for 460×560 Fluent 2 Control Center -->
+  <div class="sidebar flex w-[48px] shrink-0 flex-col items-center gap-1.5 border-r border-white/10 py-3">
+    <!-- 顶部图钉锁定按钮（失焦不自动收起） -->
+    <button
+      type="button"
+      class="mb-1 flex h-7 w-7 items-center justify-center rounded-lg border transition-all duration-200"
+      :class="
+        pinned
+          ? 'border-amber-300/35 bg-amber-400/15 text-amber-300 shadow-[0_0_12px_rgba(214,178,122,0.18)]'
+          : 'border-transparent text-muted-foreground/60 hover:bg-white/6 hover:text-foreground/85'
+      "
+      :title="pinned ? '取消固定（失焦自动收起）' : '固定置顶（失焦不收起）'"
+      :aria-label="pinned ? '取消固定' : '固定置顶'"
+      :aria-pressed="Boolean(pinned)"
+      @click="togglePinned"
+    >
+      <Pin v-if="pinned" :size="14" />
+      <PinOff v-else :size="14" />
+    </button>
+
+    <div class="mb-1 h-px w-5 bg-white/10" />
+
     <!-- Nav icons -->
     <button
       v-for="item in navItems"
       :key="item.value"
-      class="relative flex h-7 w-7 items-center justify-center rounded-lg transition-all duration-200"
-      :class="activeTab === item.value
-        ? 'bg-primary/15 text-primary'
-        : 'text-muted-foreground/60 hover:text-foreground/80 hover:bg-white/5'"
-      :title="item.value === 'settings' && updateBadgeVisible ? `${item.label}（有可用更新 ${updateVersion}）` : item.label"
-      :aria-label="item.value === 'settings' && updateBadgeVisible ? `${item.label}（有可用更新）` : item.label"
+      type="button"
+      class="relative flex h-8 w-8 items-center justify-center rounded-lg transition-all duration-200"
+      :class="
+        activeTab === item.value
+          ? 'bg-amber-400/15 text-amber-200 ring-1 ring-amber-300/25'
+          : 'text-muted-foreground/65 hover:bg-white/6 hover:text-foreground/85'
+      "
+      :title="itemTooltip(item)"
+      :aria-label="itemTooltip(item)"
       :aria-current="activeTab === item.value ? 'page' : undefined"
       @click="emit('update:activeTab', item.value)"
     >
       <component :is="item.icon" :size="16" />
-      <!-- 设置 tab 更新角标：检测到新版本时提示 -->
+      <!-- 瘦身漂移角标 -->
+      <span
+        v-if="item.value === 'startup' && (driftCount ?? 0) > 0"
+        class="absolute right-[3px] top-[3px] flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-amber-400 px-1 text-[8px] font-bold leading-none text-black ring-1 ring-background"
+        aria-hidden="true"
+      >
+        {{ (driftCount ?? 0) > 9 ? '9+' : driftCount }}
+      </span>
+      <!-- 更新角标 -->
       <span
         v-if="item.value === 'settings' && updateBadgeVisible"
-        class="absolute right-[3px] top-[3px] h-1.5 w-1.5 rounded-full bg-destructive ring-2 ring-background"
+        class="absolute right-[4px] top-[4px] h-1.5 w-1.5 rounded-full bg-destructive ring-2 ring-background"
         aria-hidden="true"
       />
     </button>
 
+    <!-- 仅当 AI 副驾启用时露出抽屉开关（默认关闭、未配置时不打扰界面） -->
+    <template v-if="aiEnabled">
+      <div class="my-1 h-px w-5 bg-white/10" />
+      <button
+        type="button"
+        class="flex h-8 w-8 items-center justify-center rounded-lg border transition-all duration-200"
+        :class="
+          aiDrawerOpen
+            ? 'border-amber-300/40 bg-amber-400/20 text-amber-200 shadow-[0_0_12px_rgba(214,178,122,0.22)]'
+            : 'border-transparent text-amber-200/75 hover:bg-amber-400/10 hover:text-amber-200'
+        "
+        :title="aiDrawerOpen ? '关闭 AI 副驾' : '打开 AI 副驾'"
+        aria-label="AI 副驾"
+        :aria-pressed="Boolean(aiDrawerOpen)"
+        @click="emit('toggle-ai-drawer')"
+      >
+        <Sparkles :size="15" />
+      </button>
+    </template>
+
     <div class="flex-1" />
 
-    <!-- 收起到胶囊（扫描不中断，长时扫描不遮蔽窗口） -->
+    <!-- 收起到灵动岛 -->
     <button
-      class="mb-1 flex h-6 w-6 items-center justify-center rounded-lg text-muted-foreground/60 transition-all duration-200 hover:bg-white/5 hover:text-foreground/80"
-      title="收起到胶囊（扫描不中断）"
-      aria-label="收起到胶囊"
+      type="button"
+      class="mb-1 flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground/60 transition-all duration-200 hover:bg-white/6 hover:text-foreground/85"
+      title="收起到灵动岛（Esc）"
+      aria-label="收起到灵动岛"
       @click="collapseToCapsule"
     >
-      <ChevronUp :size="14" />
+      <ChevronUp :size="15" />
     </button>
 
-    <!-- Close -->
+    <!-- 退出应用 -->
     <button
-      class="flex h-6 w-6 items-center justify-center rounded-lg text-muted-foreground/60 transition-all duration-200 hover:bg-destructive/20 hover:text-destructive"
+      type="button"
+      class="flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground/60 transition-all duration-200 hover:bg-destructive/20 hover:text-destructive"
       title="退出"
       aria-label="退出"
       @click="handleClose"

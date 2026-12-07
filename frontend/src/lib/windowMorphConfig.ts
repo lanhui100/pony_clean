@@ -1,53 +1,76 @@
 /**
- * 窗口形态配置（胶囊 ⇄ 贴边进度条 ⇄ 灵动岛）
+ * 灵动岛 4 态与 Win11 Fluent 2 控制中心窗口配置（SPEC-037）。
  *
- * - `pill`：胶囊态，显示 CPU/MEM 数字
- * - `bar`：贴边进度条态，10s 无操作后自动收起为贴边细条
- * - 胶囊仅支持**顶部贴边**（左右/底部贴边已按需求移除，后续需要可扩展）
+ * 双层差异化渲染架构：
+ * - `capsule`（顶边灵动岛）：固定逻辑画布 `420×72`（含四周 CSS 投影安全边距），
+ *   纯透明 WebView2 + `motion-v` 弹簧动画驱动 4 态形变；前端实时上报逻辑命中矩形给 Rust
+ *   `set_capsule_hit_rect`，透明区由 `WM_NCHITTEST` 返回 `HTTRANSPARENT` 100% 穿透点击。
+ * - `island`（控制中心）：固定逻辑尺寸 `460×560`，Win11 原生 DWM 圆角 + Acrylic/Mica Alt，
+ *   失焦自动收起 + 顶部图钉锁定 + `Esc` 收起。
  *
- * 面板即窗口（SPEC-029 二次修订）：窗口尺寸 = 面板尺寸，CSS 面板占满窗口，
- * SWCA Acrylic 毛玻璃铺满整个窗口（不被 Region 裁剪），因此无阴影边距、无
- * 外圈直角毛玻璃；阴影改由原生 DWM（CS_DROPSHADOW）按圆角 Region 投影。
- * 注意：尺寸常量必须与 `src-tauri/src/commands/window.rs` 同步。
+ * 注意：尺寸常量必须与 `src-tauri/tauri.conf.json` 及 `src-tauri/src/commands/window/mod.rs` 保持唯一一致。
  */
+export type DynamicIslandMode = 'idle' | 'compact' | 'hover-actions' | 'live-alert'
+
+export interface HitRect {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+export interface LiveAlertPayload {
+  id?: string
+  level: 'warning' | 'critical' | 'info'
+  title: string
+  detail?: string
+  /** 点击“定位/处理”时打开控制中心并自动切至对应标签页 */
+  targetTab?: 'monitor' | 'cleaner' | 'startup' | 'settings'
+}
+
 export const WINDOW_MORPH = {
-  fullW: 315, // island 窗口宽 = 内容宽
-  fullH: 100, // island 概要态高度
-  expandedH: 480, // island 展开态高度
-  capsuleW: 166, // 胶囊窗口宽（含 3px 左右抗锯齿余量）
-  capsuleH: 44, // 胶囊窗口高（含 2px 上下余量）
-  pillW: 160, // 胶囊视觉宽度
-  pillH: 40, // 胶囊视觉高度
-  stripThick: 10, // 贴边进度条厚度
+  /** 控制中心（island）逻辑宽高 */
+  controlCenterW: 460,
+  controlCenterH: 560,
+  /** 顶边灵动岛画布（capsule）逻辑宽高（含四周阴影边距） */
+  capsuleCanvasW: 420,
+  capsuleCanvasH: 72,
+  /** 灵动岛内容顶边距（逻辑 px，留出顶部微光及底部投影安全区） */
+  capsuleTopOffset: 8,
+  /** 控制中心相对灵动岛底部的垂直呼吸间距（逻辑 px） */
+  controlCenterGap: 8,
+  /** 水平钳制距屏幕左右边界的最小留白（逻辑 px） */
   edgePadding: 8,
-  idleTimeout: 5_000, // island 无操作收起时间
-  barTimeout: 10_000, // pill 无操作收起为进度条的时间
-  barHoverDelay: 500, // 进度条 hover 后展开为胶囊的延迟
-  idlePollInterval: 1000,
+  /** 无操作进入 idle 静默微胶囊的默认超时（ms，默认 12s） */
+  idleCollapseMs: 12_000,
+  /** 鼠标悬停在 idle/compact 上展开 hover-actions 的延迟（ms） */
+  hoverExpandDelayMs: 180,
+  /** 鼠标移出 hover-actions 后回退 compact 的防抖延迟（ms） */
+  hoverLeaveDelayMs: 160,
+  /** live-alert 事件浮出态无交互自动回退超时（ms） */
+  liveAlertTimeoutMs: 8_000,
+  /** 拖动判定阈值（逻辑 px） */
   dragStartThreshold: 4,
-  /**
-   * pill⇄bar CSS morph 时长（与 CapsuleWindow 的 transition 一致）。
-   * 同时界定过渡并集 Region 的时窗：形态切换瞬间应用 pill∪bar 并集，
-   * 此时长 +50ms 后由延迟同步切到目标形态精确 Region（useWindowMorph）。
-   */
-  morphDurationMs: 300,
 } as const
 
-export type CapsuleForm = 'pill' | 'bar'
+/** 灵动岛 4 态视觉尺寸（逻辑 px，严格对应 SPEC-037 §3.1） */
+export const ISLAND_MODE_SIZE: Record<DynamicIslandMode, { w: number; h: number }> = {
+  idle: { w: 112, h: 24 },
+  compact: { w: 184, h: 34 },
+  'hover-actions': { w: 284, h: 42 },
+  'live-alert': { w: 348, h: 46 },
+}
 
 /**
- * 内容矩形（CSS 逻辑像素，相对窗口左上角）。
- * - pill：居中（横向留 ~3px 抗锯齿余量）
- * - bar：顶部贴边细条（满窗口宽）
+ * 计算指定灵动岛形态在 `420×72` 透明画布内的内容命中矩形（CSS 逻辑 px）。
+ * 所有形态均在画布中水平居中、顶部保持 `capsuleTopOffset` 呼吸间距。
  */
-export function contentRectFor(form: CapsuleForm): { x: number; y: number; w: number; h: number } {
-  if (form === 'pill') {
-    return {
-      x: Math.round((WINDOW_MORPH.capsuleW - WINDOW_MORPH.pillW) / 2),
-      y: Math.round((WINDOW_MORPH.capsuleH - WINDOW_MORPH.pillH) / 2),
-      w: WINDOW_MORPH.pillW,
-      h: WINDOW_MORPH.pillH,
-    }
+export function hitRectForMode(mode: DynamicIslandMode): HitRect {
+  const { w, h } = ISLAND_MODE_SIZE[mode]
+  return {
+    x: Math.round((WINDOW_MORPH.capsuleCanvasW - w) / 2),
+    y: WINDOW_MORPH.capsuleTopOffset,
+    w,
+    h,
   }
-  return { x: 0, y: 0, w: WINDOW_MORPH.capsuleW, h: WINDOW_MORPH.stripThick }
 }

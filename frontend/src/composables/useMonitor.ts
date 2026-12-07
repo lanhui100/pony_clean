@@ -9,12 +9,35 @@ import {
 import type {
   AppConfig,
   NetQuality,
-  Snapshot,
-  SystemSummary,
-  ProcessInfo,
+  Snapshot as BaseSnapshot,
+  SystemSummary as BaseSystemSummary,
+  ProcessInfo as BaseProcessInfo,
   TrimResult,
 } from '../types/ipc'
-export type { NetQuality, Snapshot, SystemSummary, ProcessInfo, TrimResult }
+
+/** SPEC-039 扩展系统摘要类型（所有新增字段可选，完全兼容旧后端与 types/ipc.ts） */
+export interface SystemSummary extends BaseSystemSummary {
+  gpu_usage_pct?: number | null
+  disk_read_bps?: number
+  disk_write_bps?: number
+  cpu_history?: number[]
+  mem_history?: number[]
+  gpu_history?: number[]
+  disk_io_history?: number[]
+}
+
+/** SPEC-039 扩展进程快照类型（新增进程级磁盘读写速率 B/s） */
+export interface ProcessInfo extends BaseProcessInfo {
+  disk_read_bps?: number
+  disk_write_bps?: number
+}
+
+export interface Snapshot extends Omit<BaseSnapshot, 'summary' | 'processes'> {
+  summary: SystemSummary
+  processes: ProcessInfo[]
+}
+
+export type { NetQuality, TrimResult }
 
 const sharedProcesses = shallowRef<ProcessInfo[]>([])
 const sharedSummary = ref<SystemSummary | null>(null)
@@ -102,6 +125,16 @@ export function useMonitor() {
   const netLatencyMs = computed<number | null>(() => summary.value?.net_latency_ms ?? null)
   const netDownBps = computed(() => summary.value?.net_down_bps ?? 0)
   const netUpBps = computed(() => summary.value?.net_up_bps ?? 0)
+
+  // GPU 与磁盘 I/O 监控 + 30 点波形历史（SPEC-039）
+  const gpuPercent = computed<number | null>(() => summary.value?.gpu_usage_pct ?? null)
+  const diskReadBps = computed(() => summary.value?.disk_read_bps ?? 0)
+  const diskWriteBps = computed(() => summary.value?.disk_write_bps ?? 0)
+  const diskIoBps = computed(() => diskReadBps.value + diskWriteBps.value)
+  const cpuHistory = computed<number[]>(() => summary.value?.cpu_history ?? [])
+  const memHistory = computed<number[]>(() => summary.value?.mem_history ?? [])
+  const gpuHistory = computed<number[]>(() => summary.value?.gpu_history ?? [])
+  const diskIoHistory = computed<number[]>(() => summary.value?.disk_io_history ?? [])
 
   async function fetch() {
     try {
@@ -210,6 +243,14 @@ export function useMonitor() {
     netLatencyMs,
     netDownBps,
     netUpBps,
+    gpuPercent,
+    diskReadBps,
+    diskWriteBps,
+    diskIoBps,
+    cpuHistory,
+    memHistory,
+    gpuHistory,
+    diskIoHistory,
     killProcess,
     trimMemory,
     getProcessIcon,
