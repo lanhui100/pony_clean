@@ -8,6 +8,10 @@
 
 <!-- 合并新变更后在此按类型追加条目：- Added: / - Changed: / - Fixed: / - Removed: / - Security:（中文描述） -->
 
+## [0.6.2] - 2026-12-07
+
+<!-- 合并新变更后在此按类型追加条目：- Added: / - Changed: / - Fixed: / - Removed: / - Security:（中文描述） -->
+
 - Added: 本地全量 Debug 日志与 AI 审计落盘（`%LOCALAPPDATA%\PonyClean\logs\app.log` 与 `ai_audit.jsonl`，单文件 5 MB 自动轮转保留 3 份，严格禁止记录明文 API Key），并在设置页新增「打开日志目录」一键入口
 - Changed: 产品升级为 AI 优先体验 —— 移除「启用 AI 助手」卡片开关，将 AI 管家升级为控制中心左侧第 1 个常驻主 Tab（默认首页全宽面板），AI 图标由 `Sparkles` 统一升级为极简 `Orbit`
 
