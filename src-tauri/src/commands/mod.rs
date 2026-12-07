@@ -1,3 +1,4 @@
+pub mod ai;
 pub mod cleaner;
 pub mod config;
 pub mod debloat;

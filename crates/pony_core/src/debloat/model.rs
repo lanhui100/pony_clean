@@ -250,6 +250,8 @@ pub struct RuleExecutionOutcome {
 pub struct ApplyReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub snapshot_ids: Vec<String>,
     pub applied_count: usize,
     pub skipped_count: usize,
     pub failed_count: usize,

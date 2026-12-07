@@ -4,17 +4,23 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { emitTo, listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { motion } from 'motion-v'
 import TitleBar from '@/components/TitleBar.vue'
+import AiDrawer from '@/components/AiDrawer.vue'
 import MonitorPanel from '@/views/MonitorPanel.vue'
 import SpacePanel from '@/views/SpacePanel.vue'
-import StartupPanel from '@/views/StartupPanel.vue'
+import OptimizePanel from '@/views/OptimizePanel.vue'
 import SettingsPanel from '@/views/SettingsPanel.vue'
 import { initUpdater, disposeUpdater } from '@/composables/useUpdater'
+import { useDebloat } from '@/composables/useDebloat'
+import { useAi } from '@/composables/useAi'
 
 const activeTab = ref('monitor')
 const searchQuery = ref('')
 const visible = ref(false)
 const pinned = ref(false)
 const islandWindow = getCurrentWindow()
+
+const { driftCount } = useDebloat()
+const { aiEnabled, drawerOpen, loadConfig: loadAiConfig, toggleDrawer, closeDrawer } = useAi()
 
 let unlistenEnter: UnlistenFn | null = null
 let unlistenLeave: UnlistenFn | null = null
@@ -59,6 +65,11 @@ function onScanEnd() {
   emitTo('capsule', 'scan-state-changed', { scanning: false }).catch(() => {})
 }
 
+function handleOpenSettingsFromAi() {
+  closeDrawer()
+  activeTab.value = 'settings'
+}
+
 function handleBlurCollapse() {
   if (!visible.value || pinned.value || islandDragGrabbing.value) return
   // 展开瞬间 160ms 内忽略窗口切换导致的失焦抖动
@@ -68,6 +79,10 @@ function handleBlurCollapse() {
 
 function onKeyDown(e: KeyboardEvent) {
   if (e.key !== 'Escape' || !visible.value) return
+  if (drawerOpen.value) {
+    closeDrawer()
+    return
+  }
   const active = document.activeElement as HTMLElement | null
   if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) {
     active.blur()
@@ -105,7 +120,7 @@ onMounted(async () => {
 
   unlistenEnter = await listen<{ targetTab?: string; pinned?: boolean }>('island-enter', (e) => {
     if (e.payload?.targetTab) {
-      activeTab.value = e.payload.targetTab
+      activeTab.value = e.payload.targetTab === 'optimize' ? 'startup' : e.payload.targetTab
     }
     if (typeof e.payload?.pinned === 'boolean') {
       pinned.value = e.payload.pinned
@@ -131,6 +146,7 @@ onMounted(async () => {
   await new Promise<void>((resolve) => setTimeout(resolve, 0))
 
   initUpdater()
+  void loadAiConfig()
 })
 
 onUnmounted(() => {
@@ -162,11 +178,15 @@ onUnmounted(() => {
 
       <!-- 内容主卡（460×560 Win11 Fluent 2 圆角布局） -->
       <div class="island-card">
-        <div class="flex h-full w-full">
+        <div class="relative flex h-full w-full">
           <TitleBar
             v-model:active-tab="activeTab"
             v-model:search-query="searchQuery"
             v-model:pinned="pinned"
+            :drift-count="driftCount"
+            :ai-enabled="aiEnabled"
+            :ai-drawer-open="drawerOpen"
+            @toggle-ai-drawer="toggleDrawer"
           />
           <div class="flex min-w-0 flex-1 flex-col overflow-hidden">
             <main class="flex-1 overflow-hidden px-4 pb-4 pt-3">
@@ -176,10 +196,13 @@ onUnmounted(() => {
                 @scan-start="onScanStart"
                 @scan-end="onScanEnd"
               />
-              <StartupPanel v-else-if="activeTab === 'startup'" />
+              <OptimizePanel v-else-if="activeTab === 'startup'" />
               <SettingsPanel v-else />
             </main>
           </div>
+
+          <!-- AI 副驾抽屉（仅在 aiEnabled 为真且用户主动打开时展示） -->
+          <AiDrawer v-if="aiEnabled" @open-settings="handleOpenSettingsFromAi" />
         </div>
       </div>
     </motion.div>
@@ -248,11 +271,7 @@ onUnmounted(() => {
   z-index: 1;
   border-radius: 12px;
   overflow: hidden;
-  background: linear-gradient(180deg, hsl(30 12% 9% / 0.68), hsl(30 8% 7% / 0.62));
-}
-
-.island-card > * {
-  position: relative;
-  z-index: 1;
+  background: rgba(17, 17, 20, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.09);
 }
 </style>

@@ -726,6 +726,7 @@ pub fn apply_resolved_rules(
     if to_apply.is_empty() {
         return Ok(ApplyReport {
             snapshot_id: None,
+            snapshot_ids: Vec::new(),
             applied_count: 0,
             skipped_count,
             failed_count: 0,
@@ -770,7 +771,8 @@ pub fn apply_resolved_rules(
     }
 
     Ok(ApplyReport {
-        snapshot_id: Some(snapshot_id),
+        snapshot_id: Some(snapshot_id.clone()),
+        snapshot_ids: vec![snapshot_id],
         applied_count,
         skipped_count,
         failed_count,

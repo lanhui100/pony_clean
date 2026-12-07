@@ -47,6 +47,7 @@ export interface RuleExecutionOutcome {
 /** 批量应用报告 */
 export interface ApplyReport {
   snapshot_id?: string | null
+  snapshot_ids?: string[]
   applied_count: number
   skipped_count: number
   failed_count: number

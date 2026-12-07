@@ -2947,10 +2947,12 @@ dependencies = [
 name = "pony_clean"
 version = "0.5.3"
 dependencies = [
+ "pony_ai",
  "pony_core",
  "raw-window-handle",
  "serde",
  "serde_json",
+ "sysinfo",
  "tauri",
  "tauri-build",
  "tauri-plugin-clipboard-manager",

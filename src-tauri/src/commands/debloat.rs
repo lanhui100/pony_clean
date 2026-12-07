@@ -122,6 +122,7 @@ pub async fn apply_debloat_rules(
         if rule_ids.is_empty() {
             return Ok(ApplyReport {
                 snapshot_id: None,
+                snapshot_ids: Vec::new(),
                 applied_count: 0,
                 skipped_count: 0,
                 failed_count: 0,
@@ -144,6 +145,7 @@ pub async fn apply_debloat_rules(
 
         let mut merged = ApplyReport {
             snapshot_id: None,
+            snapshot_ids: Vec::new(),
             applied_count: 0,
             skipped_count: 0,
             failed_count: 0,
@@ -396,8 +398,16 @@ fn write_tx_result(result_path: &PathBuf, result: &ElevatedTxResult) -> Result<(
 }
 
 fn merge_apply_report(target: &mut ApplyReport, part: ApplyReport) {
-    if part.snapshot_id.is_some() {
-        target.snapshot_id = part.snapshot_id;
+    for sid in part.snapshot_ids {
+        if !target.snapshot_ids.contains(&sid) {
+            target.snapshot_ids.push(sid);
+        }
+    }
+    if let Some(sid) = part.snapshot_id {
+        if !target.snapshot_ids.contains(&sid) {
+            target.snapshot_ids.push(sid.clone());
+        }
+        target.snapshot_id = Some(sid);
     }
     target.applied_count += part.applied_count;
     target.skipped_count += part.skipped_count;

@@ -8,10 +8,13 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "snake_case")]
 pub enum ProtocolKind {
     /// OpenAI Chat Completions (`/v1/chat/completions`)
+    #[serde(rename = "openai_chat", alias = "open_ai_chat")]
     OpenAiChat,
     /// OpenAI Responses API (`/v1/responses`)
+    #[serde(rename = "openai_responses", alias = "open_ai_responses")]
     OpenAiResponses,
     /// Anthropic Messages API (`/v1/messages`)
+    #[serde(rename = "anthropic_messages")]
     AnthropicMessages,
 }
 
@@ -43,13 +46,21 @@ impl ProtocolKind {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderKind {
+    #[serde(rename = "openai", alias = "open_ai")]
     OpenAi,
+    #[serde(rename = "deepseek", alias = "deep_seek")]
     DeepSeek,
+    #[serde(rename = "google_gemini")]
     GoogleGemini,
+    #[serde(rename = "anthropic")]
     Anthropic,
+    #[serde(rename = "openrouter", alias = "open_router")]
     OpenRouter,
+    #[serde(rename = "ollama")]
     Ollama,
+    #[serde(rename = "lm_studio")]
     LmStudio,
+    #[serde(rename = "custom")]
     Custom,
 }
 

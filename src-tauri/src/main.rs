@@ -2,6 +2,7 @@
 
 mod commands;
 
+use commands::ai::AiState;
 use commands::cleaner::CleanerState;
 use commands::disk::DiskState;
 use commands::monitor::MonitorState;
@@ -113,10 +114,15 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
 }
 
 fn main() {
-    // 提权子进程模式：由 startup_item_elevated 以管理员身份启动，
-    // 执行关闭/打开自启动后写入结果文件并退出（不创建任何窗口）
+    // 提权子进程早期分发：不创建任何窗口，执行后立即退出
     {
         let args: Vec<String> = std::env::args().collect();
+        // 单次 UAC 瘦身/回滚事务入口（SPEC-038）
+        if args.len() >= 3 && args[1] == "--elevated-tx" {
+            let code = commands::debloat::run_elevated_tx_entry(&args[2]);
+            std::process::exit(code);
+        }
+        // 自启动项管理员提权入口
         if args.len() >= 5 && args[1] == "--elevated-startup" {
             let code = pony_core::startup::run_elevated_startup(&args[2], &args[3], &args[4]);
             std::process::exit(code);
@@ -167,6 +173,7 @@ fn main() {
                 cancel_flag: Arc::new(Mutex::new(None)),
                 scan_root: Arc::new(Mutex::new(None)),
             });
+            app.manage(AiState::new());
 
             if let Err(e) = setup_tray(app) {
                 eprintln!("[PonyClean] Failed to setup tray: {}", e);
@@ -237,6 +244,26 @@ fn main() {
             commands::startup::list_startup_items,
             commands::startup::disable_startup_item,
             commands::startup::enable_startup_item,
+            commands::debloat::list_debloat_rules,
+            commands::debloat::apply_debloat_rules,
+            commands::debloat::rollback_debloat_snapshot,
+            commands::debloat::rollback_debloat_rule,
+            commands::debloat::list_debloat_snapshots,
+            commands::debloat::check_debloat_drift,
+            commands::ai::ai_list_provider_presets,
+            commands::ai::ai_get_config,
+            commands::ai::ai_save_profile,
+            commands::ai::ai_delete_profile,
+            commands::ai::ai_set_enabled,
+            commands::ai::ai_set_active_profile,
+            commands::ai::ai_fetch_models,
+            commands::ai::ai_test_connection,
+            commands::ai::ai_preview_redacted_context,
+            commands::ai::ai_send_prompt,
+            commands::ai::ai_cancel,
+            commands::ai::ai_approve_plan,
+            commands::ai::ai_reject_plan,
+            commands::ai::ai_revert_plan,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
