@@ -131,10 +131,11 @@ pub fn quit_app(app: AppHandle) {
     app.exit(0);
 }
 
-/// 前端日志转发（dev 排查用）：把 WebView 的 console 输出到 Rust 终端。
+/// 前端日志转发（dev/线上排查用）：把 WebView 的日志输出到 Rust 终端并持久化到 `logs/app.log`。
 #[tauri::command]
 pub fn log_frontend(level: String, message: String) {
     eprintln!("[PonyClean][frontend:{level}] {message}");
+    crate::logging::append_app_log("frontend", &level, &message);
 }
 
 #[tauri::command]

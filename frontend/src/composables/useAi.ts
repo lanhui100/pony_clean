@@ -32,7 +32,7 @@ export interface AiChatEntry {
 
 const presets = ref<ProviderPreset[]>([])
 const config = ref<AiConfigView>({
-  enabled: false,
+  enabled: true,
   active_profile_id: null,
   timeout_sec: 15,
   profiles: [],
@@ -51,7 +51,6 @@ function errMessage(e: unknown): string {
 }
 
 export function useAi() {
-  const aiEnabled = computed(() => config.value.enabled)
   const profiles = computed<AiProfileView[]>(() => config.value.profiles)
   const activeProfileId = computed(() => config.value.active_profile_id ?? null)
   const activeProfile = computed<AiProfileView | null>(() => {
@@ -59,7 +58,11 @@ export function useAi() {
     if (!id) return null
     return config.value.profiles.find((p) => p.id === id) ?? null
   })
-  const hasConfiguredProfile = computed(() => config.value.profiles.length > 0)
+  /** 是否已配置可用模型（不再依赖 aiEnabled 开关门控） */
+  const hasConfiguredProfile = computed(
+    () => Boolean(activeProfile.value && activeProfile.value.model.trim().length > 0),
+  )
+  const aiEnabled = computed(() => hasConfiguredProfile.value)
 
   async function loadConfig(force = false): Promise<void> {
     if (configLoaded.value && !force) return
@@ -89,9 +92,6 @@ export function useAi() {
   async function setEnabled(enabled: boolean): Promise<AiConfigView> {
     const next = await invoke<AiConfigView>('ai_set_enabled', { enabled })
     config.value = next
-    if (!next.enabled) {
-      drawerOpen.value = false
-    }
     return next
   }
 
@@ -258,7 +258,6 @@ export function useAi() {
   }
 
   function toggleDrawer() {
-    if (!aiEnabled.value) return
     drawerOpen.value = !drawerOpen.value
   }
 

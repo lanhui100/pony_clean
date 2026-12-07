@@ -5,11 +5,11 @@ import {
   Activity,
   ChevronUp,
   HardDrive,
+  Orbit,
   Pin,
   PinOff,
   Rocket,
   Settings,
-  Sparkles,
   X,
 } from 'lucide-vue-next'
 import { updateBadgeVisible, updateVersion } from '@/composables/useUpdater'
@@ -19,21 +19,19 @@ const props = defineProps<{
   searchQuery: string
   pinned?: boolean
   driftCount?: number
-  aiEnabled?: boolean
-  aiDrawerOpen?: boolean
 }>()
 
 const emit = defineEmits<{
   (e: 'update:activeTab', value: string): void
   (e: 'update:searchQuery', value: string): void
   (e: 'update:pinned', value: boolean): void
-  (e: 'toggle-ai-drawer'): void
 }>()
 
 const navItems = [
-  { value: 'monitor', icon: Activity, label: '资源' },
-  { value: 'cleaner', icon: HardDrive, label: '空间' },
-  { value: 'startup', icon: Rocket, label: '瘦身' },
+  { value: 'ai', icon: Orbit, label: 'AI 管家' },
+  { value: 'monitor', icon: Activity, label: '状态' },
+  { value: 'cleaner', icon: HardDrive, label: '清理' },
+  { value: 'startup', icon: Rocket, label: '净化' },
   { value: 'settings', icon: Settings, label: '设置' },
 ]
 
@@ -107,7 +105,7 @@ function collapseToCapsule() {
       @click="emit('update:activeTab', item.value)"
     >
       <component :is="item.icon" :size="16" />
-      <!-- 瘦身漂移角标 -->
+      <!-- 净化漂移角标 -->
       <span
         v-if="item.value === 'startup' && (driftCount ?? 0) > 0"
         class="absolute right-[3px] top-[3px] flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-amber-400 px-1 text-[8px] font-bold leading-none text-black ring-1 ring-background"
@@ -122,26 +120,6 @@ function collapseToCapsule() {
         aria-hidden="true"
       />
     </button>
-
-    <!-- 仅当 AI 副驾启用时露出抽屉开关（默认关闭、未配置时不打扰界面） -->
-    <template v-if="aiEnabled">
-      <div class="my-1 h-px w-5 bg-white/[0.04]" />
-      <button
-        type="button"
-        class="flex h-8 w-8 items-center justify-center rounded-lg border transition-all duration-200"
-        :class="
-          aiDrawerOpen
-            ? 'border-amber-300/40 bg-amber-400/20 text-amber-200 shadow-[0_0_12px_rgba(214,178,122,0.22)]'
-            : 'border-transparent text-amber-200/75 hover:bg-amber-400/10 hover:text-amber-200'
-        "
-        :title="aiDrawerOpen ? '关闭 AI 副驾' : '打开 AI 副驾'"
-        aria-label="AI 副驾"
-        :aria-pressed="Boolean(aiDrawerOpen)"
-        @click="emit('toggle-ai-drawer')"
-      >
-        <Sparkles :size="15" />
-      </button>
-    </template>
 
     <div class="flex-1" />
 

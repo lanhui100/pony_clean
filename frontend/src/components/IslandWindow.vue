@@ -13,14 +13,14 @@ import { initUpdater, disposeUpdater } from '@/composables/useUpdater'
 import { useDebloat } from '@/composables/useDebloat'
 import { useAi } from '@/composables/useAi'
 
-const activeTab = ref('monitor')
+const activeTab = ref('ai')
 const searchQuery = ref('')
 const visible = ref(false)
 const pinned = ref(false)
 const islandWindow = getCurrentWindow()
 
 const { driftCount } = useDebloat()
-const { aiEnabled, drawerOpen, loadConfig: loadAiConfig, toggleDrawer, closeDrawer } = useAi()
+const { loadConfig: loadAiConfig } = useAi()
 
 let unlistenEnter: UnlistenFn | null = null
 let unlistenLeave: UnlistenFn | null = null
@@ -66,7 +66,6 @@ function onScanEnd() {
 }
 
 function handleOpenSettingsFromAi() {
-  closeDrawer()
   activeTab.value = 'settings'
 }
 
@@ -79,10 +78,6 @@ function handleBlurCollapse() {
 
 function onKeyDown(e: KeyboardEvent) {
   if (e.key !== 'Escape' || !visible.value) return
-  if (drawerOpen.value) {
-    closeDrawer()
-    return
-  }
   const active = document.activeElement as HTMLElement | null
   if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) {
     active.blur()
@@ -184,13 +179,11 @@ onUnmounted(() => {
             v-model:search-query="searchQuery"
             v-model:pinned="pinned"
             :drift-count="driftCount"
-            :ai-enabled="aiEnabled"
-            :ai-drawer-open="drawerOpen"
-            @toggle-ai-drawer="toggleDrawer"
           />
           <div class="flex min-w-0 flex-1 flex-col overflow-hidden">
             <main class="flex-1 overflow-hidden px-4 pb-4 pt-3">
-              <MonitorPanel v-if="activeTab === 'monitor'" :search="searchQuery" />
+              <AiDrawer v-if="activeTab === 'ai'" @open-settings="handleOpenSettingsFromAi" />
+              <MonitorPanel v-else-if="activeTab === 'monitor'" :search="searchQuery" />
               <SpacePanel
                 v-else-if="activeTab === 'cleaner'"
                 @scan-start="onScanStart"
@@ -200,9 +193,6 @@ onUnmounted(() => {
               <SettingsPanel v-else />
             </main>
           </div>
-
-          <!-- AI 副驾抽屉（仅在 aiEnabled 为真且用户主动打开时展示） -->
-          <AiDrawer v-if="aiEnabled" @open-settings="handleOpenSettingsFromAi" />
         </div>
       </div>
     </motion.div>

@@ -8,6 +8,7 @@
 
 use crate::commands::debloat::{apply_debloat_rules, rollback_debloat_snapshot};
 use crate::commands::monitor::MonitorState;
+use crate::logging;
 use pony_ai::planner::now_epoch_ms;
 use pony_ai::policy::is_path_blocked;
 use pony_ai::provider::{
@@ -178,10 +179,23 @@ fn ai_config_path() -> PathBuf {
 
 fn load_ai_config_from_disk() -> AiConfig {
     let path = ai_config_path();
-    fs::read_to_string(&path)
+    let mut cfg = fs::read_to_string(&path)
         .ok()
         .and_then(|raw| serde_json::from_str::<AiConfig>(&raw).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    // AI 优先策略：加载时默认启用，不再要求用户先手动开启 enabled 开关
+    cfg.enabled = true;
+    cfg
+}
+
+fn truncate_for_log(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+    let prefix: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{prefix}…")
+    } else {
+        prefix
+    }
 }
 
 fn save_ai_config_to_disk(cfg: &AiConfig) -> Result<(), String> {
@@ -678,15 +692,69 @@ pub async fn ai_test_connection(
     state: State<'_, AiState>,
 ) -> Result<ConnectionTestResult, String> {
     let (profile, api_key, saved_id, timeout_sec) = {
-        let cfg = state
-            .config
-            .lock()
-            .map_err(|_| "AI 配置锁异常".to_string())?;
-        let (p, k, sid) = resolve_probe_target(&cfg, profile_id.as_deref(), draft)?;
+        let cfg = state.config.lock().map_err(|_| {
+            let err = "AI 配置锁异常".to_string();
+            logging::append_app_log("ai", "error", &format!("test_connection failed: {err}"));
+            logging::append_ai_audit(&json!({
+                "event": "test_connection_error",
+                "error": err,
+            }));
+            err
+        })?;
+        let (p, k, sid) =
+            resolve_probe_target(&cfg, profile_id.as_deref(), draft).map_err(|e| {
+                logging::append_app_log(
+                    "ai",
+                    "error",
+                    &format!("test_connection prepare failed: {e}"),
+                );
+                logging::append_ai_audit(&json!({
+                    "event": "test_connection_error",
+                    "profile_id": profile_id,
+                    "error": e,
+                }));
+                e
+            })?;
         (p, k, sid, cfg.timeout_sec)
     };
 
-    let client = AiClient::new(timeout_sec).map_err(|e| e.to_string())?;
+    let has_api_key = api_key.as_deref().is_some_and(|k| !k.trim().is_empty());
+    logging::append_app_log(
+        "ai",
+        "info",
+        &format!(
+            "test_connection start profile={} provider={:?} model={} has_api_key={has_api_key}",
+            profile.id, profile.provider_kind, profile.model
+        ),
+    );
+    logging::append_ai_audit(&json!({
+        "event": "test_connection_start",
+        "profile_id": profile.id,
+        "provider_kind": profile.provider_kind,
+        "protocol": profile.protocol,
+        "base_url": profile.base_url,
+        "model": profile.model,
+        "has_api_key": has_api_key,
+    }));
+
+    let client = AiClient::new(timeout_sec).map_err(|e| {
+        let err = e.to_string();
+        logging::append_app_log(
+            "ai",
+            "error",
+            &format!(
+                "test_connection client init failed profile={}: {err}",
+                profile.id
+            ),
+        );
+        logging::append_ai_audit(&json!({
+            "event": "test_connection_error",
+            "profile_id": profile.id,
+            "model": profile.model,
+            "error": err,
+        }));
+        err
+    })?;
     let result = client
         .test_connection(&profile, api_key.as_deref(), None)
         .await;
@@ -696,6 +764,33 @@ pub async fn ai_test_connection(
     {
         map.insert(sid, result.degraded_read_only);
     }
+
+    let level = if result.ok { "info" } else { "warn" };
+    logging::append_app_log(
+        "ai",
+        level,
+        &format!(
+            "test_connection done profile={} ok={} latency_ms={} tool_calling={} degraded={} status={:?} msg={}",
+            profile.id,
+            result.ok,
+            result.latency_ms,
+            result.supports_tool_calling,
+            result.degraded_read_only,
+            result.status_code,
+            result.message
+        ),
+    );
+    logging::append_ai_audit(&json!({
+        "event": "test_connection_result",
+        "profile_id": profile.id,
+        "model": profile.model,
+        "ok": result.ok,
+        "latency_ms": result.latency_ms,
+        "supports_tool_calling": result.supports_tool_calling,
+        "degraded_read_only": result.degraded_read_only,
+        "status_code": result.status_code,
+        "message": result.message,
+    }));
 
     Ok(result)
 }
@@ -737,26 +832,52 @@ pub async fn ai_send_prompt(
     }
 
     let (profile, api_key, timeout_sec, degraded) = {
-        let cfg = state
-            .config
-            .lock()
-            .map_err(|_| "AI 配置锁异常".to_string())?;
-        if !cfg.enabled {
-            return Err("AI 副驾尚未启用，请先在设置中开启并配置模型".to_string());
-        }
+        let cfg = state.config.lock().map_err(|_| {
+            let err = "AI 配置锁异常".to_string();
+            logging::append_app_log("ai", "error", &format!("plan prepare failed: {err}"));
+            logging::append_ai_audit(&json!({
+                "event": "plan_error",
+                "stage": "prepare",
+                "error": err,
+            }));
+            err
+        })?;
+        // AI 优先策略：不再要求 cfg.enabled == true，只要配置了有效的激活 Profile 即可直接对话
         let target = if let Some(ref pid) = profile_id {
             cfg.profiles
                 .iter()
                 .find(|p| p.id == *pid)
-                .ok_or_else(|| format!("未找到配置档: {pid}"))?
+                .ok_or_else(|| format!("未找到配置档: {pid}"))
         } else {
             cfg.active_profile()
-                .ok_or_else(|| "未选择激活的 AI 模型配置档".to_string())?
-        };
+                .ok_or_else(|| "未选择激活的 AI 模型配置档".to_string())
+        }
+        .map_err(|e| {
+            logging::append_app_log("ai", "error", &format!("plan prepare failed: {e}"));
+            logging::append_ai_audit(&json!({
+                "event": "plan_error",
+                "stage": "prepare",
+                "profile_id": profile_id,
+                "error": e,
+            }));
+            e
+        })?;
         let protector = WindowsDpapiProtector;
-        let key = target
-            .resolve_api_key(&protector)
-            .map_err(|e| e.to_string())?;
+        let key = target.resolve_api_key(&protector).map_err(|e| {
+            let err = e.to_string();
+            logging::append_app_log(
+                "ai",
+                "error",
+                &format!("plan resolve_api_key failed profile={}: {err}", target.id),
+            );
+            logging::append_ai_audit(&json!({
+                "event": "plan_error",
+                "stage": "resolve_api_key",
+                "profile_id": target.id,
+                "error": err,
+            }));
+            err
+        })?;
         let cached_degraded = state
             .degraded_profiles
             .lock()
@@ -771,6 +892,27 @@ pub async fn ai_send_prompt(
         )
     };
 
+    let prompt_chars = prompt_trimmed.chars().count();
+    let has_api_key = api_key.as_deref().is_some_and(|k| !k.trim().is_empty());
+    logging::append_app_log(
+        "ai",
+        "info",
+        &format!(
+            "plan start profile={} provider={:?} model={} degraded={degraded} prompt_chars={prompt_chars} has_api_key={has_api_key}",
+            profile.id, profile.provider_kind, profile.model
+        ),
+    );
+    logging::append_ai_audit(&json!({
+        "event": "plan_start",
+        "profile_id": profile.id,
+        "provider_kind": profile.provider_kind,
+        "model": profile.model,
+        "degraded_read_only": degraded,
+        "prompt_chars": prompt_chars,
+        "prompt_preview": truncate_for_log(prompt_trimmed, 120),
+        "has_api_key": has_api_key,
+    }));
+
     let cancel = CancellationToken::new();
     {
         let mut guard = state
@@ -782,7 +924,22 @@ pub async fn ai_send_prompt(
         }
     }
 
-    let client = AiClient::new(timeout_sec).map_err(|e| e.to_string())?;
+    let client = AiClient::new(timeout_sec).map_err(|e| {
+        let err = e.to_string();
+        logging::append_app_log(
+            "ai",
+            "error",
+            &format!("plan client init failed profile={}: {err}", profile.id),
+        );
+        logging::append_ai_audit(&json!({
+            "event": "plan_error",
+            "stage": "client_init",
+            "profile_id": profile.id,
+            "model": profile.model,
+            "error": err,
+        }));
+        err
+    })?;
     let redactor = Redactor::default();
     let gate = PolicyGate::new();
     let l0_executor = CoreReadOnlyExecutor {
@@ -812,7 +969,25 @@ pub async fn ai_send_prompt(
         *guard = None;
     }
 
-    let mut outcome = outcome.map_err(|e| e.to_string())?;
+    let mut outcome = outcome.map_err(|e| {
+        let err = e.to_string();
+        logging::append_app_log(
+            "ai",
+            "error",
+            &format!(
+                "plan failed profile={} model={}: {err}",
+                profile.id, profile.model
+            ),
+        );
+        logging::append_ai_audit(&json!({
+            "event": "plan_error",
+            "stage": "run_planning_turn",
+            "profile_id": profile.id,
+            "model": profile.model,
+            "error": err,
+        }));
+        err
+    })?;
 
     // 将签发好的计划迁移到长期 PlanStore 中，以便后续 approve_plan / reject_plan 校验
     if let Some(plan) = outcome.plan.take() {
@@ -824,6 +999,36 @@ pub async fn ai_send_prompt(
         let registered = register_existing_plan(&mut store, &plan, &gate, Some(&inspector));
         outcome.plan = Some(registered);
     }
+
+    let (plan_id, step_count, blocked_count, requires_uac) = match outcome.plan.as_ref() {
+        Some(p) => (
+            Some(p.plan_id.as_str()),
+            p.steps.len(),
+            p.blocked_notices.len(),
+            p.requires_uac,
+        ),
+        None => (None, 0, 0, false),
+    };
+    logging::append_app_log(
+        "ai",
+        "info",
+        &format!(
+            "plan done profile={} l0_calls={} plan_id={plan_id:?} steps={step_count} blocked={blocked_count} degraded={}",
+            profile.id, outcome.l0_calls_used, outcome.degraded_read_only
+        ),
+    );
+    logging::append_ai_audit(&json!({
+        "event": "plan_result",
+        "profile_id": profile.id,
+        "model": profile.model,
+        "l0_calls_used": outcome.l0_calls_used,
+        "degraded_read_only": outcome.degraded_read_only,
+        "assistant_chars": outcome.assistant_text.chars().count(),
+        "plan_id": plan_id,
+        "step_count": step_count,
+        "blocked_count": blocked_count,
+        "requires_uac": requires_uac,
+    }));
 
     Ok(outcome)
 }
@@ -894,11 +1099,35 @@ pub async fn ai_approve_plan(
     state: State<'_, AiState>,
     monitor_state: State<'_, MonitorState>,
 ) -> Result<PlanExecutionReport, String> {
+    logging::append_app_log(
+        "ai",
+        "info",
+        &format!(
+            "approve_plan start plan_id={plan_id} selected_steps={}",
+            selected_step_ids.len()
+        ),
+    );
+    logging::append_ai_audit(&json!({
+        "event": "approve_plan_start",
+        "plan_id": plan_id,
+        "selected_step_ids": selected_step_ids,
+    }));
+
     let batch = {
-        let mut store = state
-            .plan_store
-            .lock()
-            .map_err(|_| "PlanStore 锁异常".to_string())?;
+        let mut store = state.plan_store.lock().map_err(|_| {
+            let err = "PlanStore 锁异常".to_string();
+            logging::append_app_log(
+                "ai",
+                "error",
+                &format!("approve_plan failed plan_id={plan_id}: {err}"),
+            );
+            logging::append_ai_audit(&json!({
+                "event": "approve_plan_error",
+                "plan_id": plan_id,
+                "error": err,
+            }));
+            err
+        })?;
         let inspector = SysinfoProcessInspector;
         store
             .approve_plan(
@@ -907,7 +1136,20 @@ pub async fn ai_approve_plan(
                 Some(&inspector),
                 now_epoch_ms(),
             )
-            .map_err(|e| e.to_string())?
+            .map_err(|e| {
+                let err = e.to_string();
+                logging::append_app_log(
+                    "ai",
+                    "error",
+                    &format!("approve_plan rejected plan_id={plan_id}: {err}"),
+                );
+                logging::append_ai_audit(&json!({
+                    "event": "approve_plan_error",
+                    "plan_id": plan_id,
+                    "error": err,
+                }));
+                err
+            })?
     };
 
     let mut step_results = Vec::new();
@@ -1163,6 +1405,29 @@ pub async fn ai_approve_plan(
         records.insert(batch.plan_id.clone(), revert_record);
     }
 
+    let success_count = step_results.iter().filter(|r| r.success).count();
+    let failed_count = step_results.len().saturating_sub(success_count);
+    let level = if failed_count == 0 { "info" } else { "warn" };
+    logging::append_app_log(
+        "ai",
+        level,
+        &format!(
+            "approve_plan done plan_id={} ok={success_count} failed={failed_count} skipped_toctou={} reversible={reversible}",
+            batch.plan_id,
+            batch.skipped_toctou.len()
+        ),
+    );
+    logging::append_ai_audit(&json!({
+        "event": "approve_plan_result",
+        "plan_id": batch.plan_id,
+        "success_count": success_count,
+        "failed_count": failed_count,
+        "skipped_toctou_count": batch.skipped_toctou.len(),
+        "snapshot_ids": snapshot_ids,
+        "reversible": reversible,
+        "steps": step_results,
+    }));
+
     Ok(PlanExecutionReport {
         plan_id: batch.plan_id,
         step_results,
@@ -1179,7 +1444,30 @@ pub fn ai_reject_plan(plan_id: String, state: State<'_, AiState>) -> Result<(), 
         .plan_store
         .lock()
         .map_err(|_| "PlanStore 锁异常".to_string())?;
-    store.reject_plan(&plan_id).map_err(|e| e.to_string())
+    match store.reject_plan(&plan_id) {
+        Ok(()) => {
+            logging::append_app_log("ai", "info", &format!("reject_plan done plan_id={plan_id}"));
+            logging::append_ai_audit(&json!({
+                "event": "reject_plan_result",
+                "plan_id": plan_id,
+            }));
+            Ok(())
+        }
+        Err(e) => {
+            let err = e.to_string();
+            logging::append_app_log(
+                "ai",
+                "warn",
+                &format!("reject_plan failed plan_id={plan_id}: {err}"),
+            );
+            logging::append_ai_audit(&json!({
+                "event": "reject_plan_error",
+                "plan_id": plan_id,
+                "error": err,
+            }));
+            Err(err)
+        }
+    }
 }
 
 /// 一键撤销已执行的 AI 行动计划（回滚瘦身快照并恢复自启项/计划任务）
@@ -1188,16 +1476,54 @@ pub async fn ai_revert_plan(
     plan_id: String,
     state: State<'_, AiState>,
 ) -> Result<PlanRevertReport, String> {
+    logging::append_app_log(
+        "ai",
+        "info",
+        &format!("revert_plan start plan_id={plan_id}"),
+    );
+    logging::append_ai_audit(&json!({
+        "event": "revert_plan_start",
+        "plan_id": plan_id,
+    }));
+
     let record = {
-        let mut records = state
-            .revert_records
-            .lock()
-            .map_err(|_| "撤销记录锁异常".to_string())?;
-        let rec = records
-            .get_mut(&plan_id)
-            .ok_or_else(|| format!("未找到可撤销的计划记录: {plan_id}"))?;
+        let mut records = state.revert_records.lock().map_err(|_| {
+            let err = "撤销记录锁异常".to_string();
+            logging::append_app_log(
+                "ai",
+                "error",
+                &format!("revert_plan failed plan_id={plan_id}: {err}"),
+            );
+            logging::append_ai_audit(&json!({
+                "event": "revert_plan_error",
+                "plan_id": plan_id,
+                "error": err,
+            }));
+            err
+        })?;
+        let rec = records.get_mut(&plan_id).ok_or_else(|| {
+            let err = format!("未找到可撤销的计划记录: {plan_id}");
+            logging::append_app_log("ai", "warn", &format!("revert_plan failed: {err}"));
+            logging::append_ai_audit(&json!({
+                "event": "revert_plan_error",
+                "plan_id": plan_id,
+                "error": err,
+            }));
+            err
+        })?;
         if rec.reverted {
-            return Err("该行动计划已经撤销过".to_string());
+            let err = "该行动计划已经撤销过".to_string();
+            logging::append_app_log(
+                "ai",
+                "warn",
+                &format!("revert_plan failed plan_id={plan_id}: {err}"),
+            );
+            logging::append_ai_audit(&json!({
+                "event": "revert_plan_error",
+                "plan_id": plan_id,
+                "error": err,
+            }));
+            return Err(err);
         }
         rec.reverted = true;
         rec.clone()
@@ -1277,12 +1603,41 @@ pub async fn ai_revert_plan(
             (ok, fail, msgs)
         })
         .await
-        .map_err(|e| format!("撤销任务异常: {e}"))?;
+        .map_err(|e| {
+            let err = format!("撤销任务异常: {e}");
+            logging::append_app_log(
+                "ai",
+                "error",
+                &format!("revert_plan failed plan_id={plan_id}: {err}"),
+            );
+            logging::append_ai_audit(&json!({
+                "event": "revert_plan_error",
+                "plan_id": plan_id,
+                "error": err,
+            }));
+            err
+        })?;
 
         restored_count += r_ok;
         failed_count += r_fail;
         messages.extend(r_msgs);
     }
+
+    let level = if failed_count == 0 { "info" } else { "warn" };
+    logging::append_app_log(
+        "ai",
+        level,
+        &format!(
+            "revert_plan done plan_id={plan_id} restored={restored_count} failed={failed_count}"
+        ),
+    );
+    logging::append_ai_audit(&json!({
+        "event": "revert_plan_result",
+        "plan_id": plan_id,
+        "restored_count": restored_count,
+        "failed_count": failed_count,
+        "messages": messages,
+    }));
 
     Ok(PlanRevertReport {
         plan_id,
