@@ -1,5 +1,7 @@
 # PonyClean 项目总控面板
 
+> **归档说明（2026-12-06）**：本面板为早期 Wave 1–4 开发期快照，已冻结为历史工程过程记录；当前 `v0.5.3` 架构真源请见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)，活动决策与演进请见 [`.agents/notes/`](.agents/notes/README.md)。
+
 ## 项目信息
 - 名称: PonyClean
 - 描述: Windows 极简桌面小组件 — 进程监控报警 + C盘安全分析清理 + 内存整理
