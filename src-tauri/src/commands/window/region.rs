@@ -1,280 +1,7 @@
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use serde::Serialize;
-use std::sync::Mutex;
-use std::time::Duration;
-use tauri::{AppHandle, Manager};
+use super::*;
 
-#[repr(C)]
-struct LastInputInfo {
-    cb_size: u32,
-    dw_time: u32,
-}
-
-#[repr(C)]
-#[derive(Copy, Clone)]
-#[allow(clippy::upper_case_acronyms)]
-struct POINT {
-    x: i32,
-    y: i32,
-}
-
-#[repr(C)]
-#[derive(Copy, Clone)]
-#[allow(clippy::upper_case_acronyms)]
-struct RECT {
-    left: i32,
-    top: i32,
-    right: i32,
-    bottom: i32,
-}
-
-#[repr(C)]
-#[derive(Copy, Clone)]
-#[allow(clippy::upper_case_acronyms)]
-struct MONITORINFO {
-    cb_size: u32,
-    rc_monitor: RECT,
-    rc_work: RECT,
-    dw_flags: u32,
-}
-
-#[link(name = "user32")]
-unsafe extern "system" {
-    fn GetLastInputInfo(pli: *mut LastInputInfo) -> i32;
-    fn GetTickCount() -> u32;
-    fn MonitorFromPoint(pt: POINT, dwFlags: u32) -> isize;
-    fn GetMonitorInfoW(hMonitor: isize, lpmi: *mut MONITORINFO) -> i32;
-    // 延迟刷新线程的句柄有效性守卫
-    fn IsWindow(hWnd: isize) -> i32;
-    // Hit-test functions
-    fn ScreenToClient(hWnd: isize, lpPoint: *mut POINT) -> i32;
-    fn GetClientRect(hWnd: isize, lpRect: *mut RECT) -> i32;
-    fn SetPropW(hWnd: isize, lpString: *const u16, hData: isize) -> i32;
-    fn GetPropW(hWnd: isize, lpString: *const u16) -> isize;
-    #[allow(dead_code)]
-    fn RemovePropW(hWnd: isize, lpString: *const u16) -> isize;
-    fn GetWindowLongPtrW(hWnd: isize, nIndex: i32) -> isize;
-    fn SetWindowLongPtrW(hWnd: isize, nIndex: i32, dwNewLong: isize) -> isize;
-    fn GetClassLongPtrW(hWnd: isize, nIndex: i32) -> isize;
-    fn SetClassLongPtrW(hWnd: isize, nIndex: i32, dwNewLong: isize) -> isize;
-    fn SetWindowPos(
-        hWnd: isize,
-        hWndInsertAfter: isize,
-        x: i32,
-        y: i32,
-        cx: i32,
-        cy: i32,
-        uFlags: u32,
-    ) -> i32;
-    fn GetWindowRect(hWnd: isize, lpRect: *mut RECT) -> i32;
-    // Acrylic (SWCA)
-    fn GetModuleHandleW(lpModuleName: *const u16) -> isize;
-    fn GetProcAddress(hModule: isize, lpProcName: *const u8) -> *mut std::ffi::c_void;
-}
-
-#[link(name = "comctl32")]
-unsafe extern "system" {
-    fn SetWindowSubclass(
-        h_wnd: isize,
-        pfn_subclass: SUBCLASSPROC,
-        u_id_subclass: usize,
-        dw_ref_data: usize,
-    ) -> i32;
-    fn DefSubclassProc(h_wnd: isize, u_msg: u32, w_param: usize, l_param: isize) -> isize;
-    #[allow(dead_code)]
-    fn RemoveWindowSubclass(h_wnd: isize, pfn_subclass: SUBCLASSPROC, u_id_subclass: usize) -> i32;
-}
-
-#[link(name = "dwmapi")]
-unsafe extern "system" {
-    fn DwmSetWindowAttribute(
-        hwnd: isize,
-        dw_attribute: u32,
-        pv_attribute: *const std::ffi::c_void,
-        cb_attribute: u32,
-    ) -> i32;
-}
-
-/// CombineRgn 模式：并集
-#[cfg(target_os = "windows")]
-const RGN_OR: i32 = 2;
-
-#[link(name = "gdi32")]
-unsafe extern "system" {
-    fn CreateRoundRectRgn(x1: i32, y1: i32, x2: i32, y2: i32, w: i32, h: i32) -> isize;
-    fn CreateRectRgn(x1: i32, y1: i32, x2: i32, y2: i32) -> isize;
-    fn CombineRgn(hDst: isize, hSrc1: isize, hSrc2: isize, iMode: i32) -> i32;
-    fn DeleteObject(ho: isize) -> i32;
-    fn SetWindowRgn(hWnd: isize, hRgn: isize, bRedraw: i32) -> i32;
-}
-
-#[allow(clippy::upper_case_acronyms)]
-type SUBCLASSPROC = unsafe extern "system" fn(
-    h_wnd: isize,
-    u_msg: u32,
-    w_param: usize,
-    l_param: isize,
-    u_id_subclass: usize,
-    dw_ref_data: usize,
-) -> isize;
-
-// ─── Acrylic 毛玻璃（SWCA 手写实现） ───
-// 不使用 window-vibrancy 的 apply_acrylic：其在 Win11 走
-// DWMSBT_TRANSIENTWINDOW 路径，会强制 DWM 绘制系统标题栏（最小化/关闭/最大化按钮）。
-// SWCA（SetWindowCompositionAttribute + ACCENT_ENABLE_ACRYLICBLURBEHIND）
-// 是 Win10/11 通用的 Acrylic 实现，不触发标题栏。
-
-/// ACCENT_POLICY（SetWindowCompositionAttribute 数据结构）
-#[repr(C)]
-pub struct AccentPolicy {
-    pub accent_state: u32,
-    pub accent_flags: u32,
-    pub gradient_color: u32,
-    pub animation_id: u32,
-}
-
-/// WCA_DATA（SetWindowCompositionAttribute 数据结构）
-#[repr(C)]
-pub struct WCA_DATA {
-    pub attribute: u32,
-    pub data: *mut AccentPolicy,
-    pub size_of_data: u32,
-}
-
-const WCA_ACCENT_POLICY: u32 = 19;
-const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4;
-const ACCENT_ENABLE_BLURBEHIND: u32 = 3;
-
-/// 对窗口应用 Acrylic 毛玻璃（SWCA 路径，不触发 DWM 标题栏）
-///
-/// `rgba` 为着色色值 (R, G, B, A)，A 越大背景越实、模糊越弱。
-#[cfg(target_os = "windows")]
-pub fn apply_acrylic_swca(hwnd: isize, rgba: (u8, u8, u8, u8)) -> Result<(), String> {
-    apply_accent(hwnd, ACCENT_ENABLE_ACRYLICBLURBEHIND, rgba)
-}
-
-/// 对窗口应用 Blur 毛玻璃（SWCA 路径，Acrylic 不可用时的回退）
-#[cfg(target_os = "windows")]
-pub fn apply_blur_swca(hwnd: isize, rgba: (u8, u8, u8, u8)) -> Result<(), String> {
-    apply_accent(hwnd, ACCENT_ENABLE_BLURBEHIND, rgba)
-}
-
-#[cfg(target_os = "windows")]
-fn apply_accent(hwnd: isize, state: u32, rgba: (u8, u8, u8, u8)) -> Result<(), String> {
-    // SetWindowCompositionAttribute 是 Win10 1809+ 的动态 API，
-    // 不在 MSVC user32.lib 导入表中，必须 GetProcAddress 动态加载。
-    type SwcaFn = unsafe extern "system" fn(isize, *mut WCA_DATA) -> i32;
-    let swca: SwcaFn = unsafe {
-        let user32 = GetModuleHandleW(
-            [
-                0x75, 0x73, 0x65, 0x72, 0x33, 0x32, 0x2e, 0x64, 0x6c, 0x6c, 0,
-            ]
-            .as_ptr(),
-        );
-        if user32 == 0 {
-            return Err("GetModuleHandleW(user32) failed".into());
-        }
-        let name = b"SetWindowCompositionAttribute\0";
-        let addr = GetProcAddress(user32, name.as_ptr());
-        if addr.is_null() {
-            return Err("SetWindowCompositionAttribute not found".into());
-        }
-        std::mem::transmute(addr)
-    };
-
-    let (r, g, b, a) = rgba;
-    // gradient_color 格式：0xAARRGGBB
-    let gradient = ((a as u32) << 24) | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32);
-    let mut policy = AccentPolicy {
-        accent_state: state,
-        accent_flags: 0,
-        gradient_color: gradient,
-        animation_id: 0,
-    };
-    let mut data = WCA_DATA {
-        attribute: WCA_ACCENT_POLICY,
-        data: &mut policy,
-        size_of_data: std::mem::size_of::<AccentPolicy>() as u32,
-    };
-    let ret = unsafe { swca(hwnd, &mut data) };
-    if ret == 0 {
-        Err("SetWindowCompositionAttribute failed".into())
-    } else {
-        Ok(())
-    }
-}
-
-const MONITOR_DEFAULTTONEAREST: u32 = 2;
-
-// Logical window dimensions (CSS pixels)
-//
-// 面板即窗口（SPEC-029 二次修订）：SWCA Acrylic 是窗口级效果、铺满整个窗口
-// 矩形且不被圆角 Region 裁剪。若窗口比 CSS 面板大（留阴影边距），边距区会露出
-// 一圈直角毛玻璃（用户反馈的「外圈」）。故面板 CSS 占满窗口；阴影改用原生 DWM
-// 阴影（CS_DROPSHADOW，跟随圆角 Region 投影，不占 CSS 边距）。
-const LOGICAL_W: i32 = 315; // island 窗口宽 = 内容宽
-const LOGICAL_H: i32 = 100; // island 概要态高度
-const ISLAND_EXPANDED_H: i32 = 480; // island 展开态高度
-const CAPSULE_W_LOGICAL: i32 = 166; // 胶囊窗口宽（含 3px 左右抗锯齿余量）
-const CAPSULE_H_LOGICAL: i32 = 44; // 胶囊窗口高（含 2px 上下余量）
-const PILL_W: i32 = 160; // 胶囊视觉宽度
-const PILL_H: i32 = 40; // 胶囊视觉高度
-const STRIP_THICK: i32 = 10; // 贴边进度条厚度
-
-// Window property name for hit-test mode
-const HT_MODE_PROP: &str = "PonyCleanHitMode\0";
-
-// Hit-test mode values stored in window property
-const HT_MODE_CAPSULE: isize = 0;
-const HT_MODE_FULL: isize = 1;
-
-// 胶囊窗口几何属性（形态 + 贴边方向），供 subclass 命中区域与原生命中区域计算
-const GEO_FORM_PROP: &str = "PonyCleanGeoForm\0";
-const GEO_EDGE_PROP: &str = "PonyCleanGeoEdge\0";
-const FORM_PILL: isize = 0;
-const FORM_BAR: isize = 1;
-const EDGE_TOP: isize = 0;
-const EDGE_BOTTOM: isize = 1;
-const EDGE_LEFT: isize = 2;
-const EDGE_RIGHT: isize = 3;
-
-/// 胶囊窗口显示形态：胶囊（药丸）或贴边进度条
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum CapsuleForm {
-    #[default]
-    Pill,
-    Bar,
-}
-
-impl CapsuleForm {
-    /// 胶囊窗口是否需要原生 DWM 阴影（CS_DROPSHADOW）。
-    ///
-    /// 方案 A（彻底移除原生阴影）：Pill 与 Bar 均不启用原生 DWM 阴影。
-    /// 避免 GDI 阶梯 Region 投影导致的粗糙黑边、锯齿发脏以及形态切换残影。
-    pub fn wants_shadow(self) -> bool {
-        false
-    }
-}
-
-/// 屏幕边缘
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum ScreenEdge {
-    #[default]
-    Top,
-    Bottom,
-    Left,
-    Right,
-}
-
-/// 胶囊窗口当前的形态 + 贴边方向
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub struct CapsuleGeometry {
-    pub form: CapsuleForm,
-    pub edge: ScreenEdge,
-}
-
-#[cfg(target_os = "windows")]
-fn lparam_screen_point(lparam: isize) -> POINT {
+#[cfg(any(target_os = "windows", test))]
+pub(super) fn lparam_screen_point(lparam: isize) -> POINT {
     let raw = lparam as i32;
     POINT {
         x: (raw as u16) as i16 as i32,
@@ -284,7 +11,7 @@ fn lparam_screen_point(lparam: isize) -> POINT {
 
 /// 读取胶囊窗口当前的形态/贴边方向（窗口属性）
 #[cfg(target_os = "windows")]
-unsafe fn read_capsule_geometry(hwnd: isize) -> CapsuleGeometry {
+pub(super) unsafe fn read_capsule_geometry(hwnd: isize) -> CapsuleGeometry {
     let form_prop: Vec<u16> = GEO_FORM_PROP.encode_utf16().collect();
     let edge_prop: Vec<u16> = GEO_EDGE_PROP.encode_utf16().collect();
     let form = match unsafe { GetPropW(hwnd, form_prop.as_ptr()) } {
@@ -301,8 +28,8 @@ unsafe fn read_capsule_geometry(hwnd: isize) -> CapsuleGeometry {
 }
 
 /// 窗口逻辑尺寸：竖边（左/右）旋转为 56×192，横边为 192×56
-#[cfg(target_os = "windows")]
-fn capsule_logical_size(edge: ScreenEdge) -> (i32, i32) {
+#[cfg(any(target_os = "windows", test))]
+pub(super) fn capsule_logical_size(edge: ScreenEdge) -> (i32, i32) {
     match edge {
         ScreenEdge::Left | ScreenEdge::Right => (CAPSULE_H_LOGICAL, CAPSULE_W_LOGICAL),
         _ => (CAPSULE_W_LOGICAL, CAPSULE_H_LOGICAL),
@@ -310,8 +37,8 @@ fn capsule_logical_size(edge: ScreenEdge) -> (i32, i32) {
 }
 
 /// 内容矩形（逻辑 px，相对窗口左上角）：胶囊居中，进度条贴边细条。
-#[cfg(target_os = "windows")]
-fn capsule_content_logical(geo: CapsuleGeometry) -> (i32, i32, i32, i32) {
+#[cfg(any(target_os = "windows", test))]
+pub(super) fn capsule_content_logical(geo: CapsuleGeometry) -> (i32, i32, i32, i32) {
     let (lw, lh) = capsule_logical_size(geo.edge);
     match geo.form {
         CapsuleForm::Pill => {
@@ -335,7 +62,10 @@ fn capsule_content_logical(geo: CapsuleGeometry) -> (i32, i32, i32, i32) {
 
 /// 计算胶囊窗口内容矩形（物理像素，相对窗口客户区），按实际客户区与逻辑尺寸换算 DPR
 #[cfg(target_os = "windows")]
-unsafe fn capsule_content_phys(hwnd: isize, geo: CapsuleGeometry) -> Option<(i32, i32, i32, i32)> {
+pub(super) unsafe fn capsule_content_phys(
+    hwnd: isize,
+    geo: CapsuleGeometry,
+) -> Option<(i32, i32, i32, i32)> {
     let mut cr = RECT {
         left: 0,
         top: 0,
@@ -374,7 +104,13 @@ unsafe fn capsule_content_phys(hwnd: isize, geo: CapsuleGeometry) -> Option<(i32
 ///
 /// 返回 GDI 区域句柄（0 表示失败）；中间产物已释放，最终句柄交由调用方处理。
 #[cfg(target_os = "windows")]
-unsafe fn build_capsule_form_region(geo: CapsuleGeometry, x: i32, y: i32, w: i32, h: i32) -> isize {
+pub(super) unsafe fn build_capsule_form_region(
+    geo: CapsuleGeometry,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+) -> isize {
     // 两端半圆（胶囊/进度条）：角椭圆直径取短边，横竖排均正确
     let radius = w.min(h);
     let base = unsafe { CreateRoundRectRgn(x, y, x + w, y + h, radius, radius) };
@@ -409,7 +145,7 @@ unsafe fn build_capsule_form_region(geo: CapsuleGeometry, x: i32, y: i32, w: i32
 
 /// 计算指定形态的内容 Region（按实际客户区换算物理像素）。失败返回 None。
 #[cfg(target_os = "windows")]
-unsafe fn capsule_form_region(hwnd: isize, geo: CapsuleGeometry) -> Option<isize> {
+pub(super) unsafe fn capsule_form_region(hwnd: isize, geo: CapsuleGeometry) -> Option<isize> {
     let (x, y, w, h) = (unsafe { capsule_content_phys(hwnd, geo) })?;
     if w <= 0 || h <= 0 {
         return None;
@@ -433,7 +169,7 @@ unsafe fn capsule_form_region(hwnd: isize, geo: CapsuleGeometry) -> Option<isize
 /// refresh_window_frame（SWP_FRAMECHANGED）一次生效。
 /// 注意：SetWindowRgn 成功后 region 归系统所有，不得 DeleteObject。
 #[cfg(target_os = "windows")]
-unsafe fn apply_capsule_region(hwnd: isize, transitioning: bool) {
+pub(super) unsafe fn apply_capsule_region(hwnd: isize, transitioning: bool) {
     let geo = unsafe { read_capsule_geometry(hwnd) };
     let region = if transitioning {
         let pill_geo = CapsuleGeometry {
@@ -499,7 +235,7 @@ unsafe fn apply_capsule_region(hwnd: isize, transitioning: bool) {
 }
 
 #[cfg(target_os = "windows")]
-unsafe fn refresh_window_frame(hwnd: isize) {
+pub(super) unsafe fn refresh_window_frame(hwnd: isize) {
     const SWP_NOSIZE: u32 = 0x0001;
     const SWP_NOMOVE: u32 = 0x0002;
     const SWP_NOZORDER: u32 = 0x0004;
@@ -529,7 +265,7 @@ unsafe fn refresh_window_frame(hwnd: isize) {
 /// 开销可忽略）。跨线程操作窗口过程与 `main.rs` 的 +800ms 延迟
 /// `strip_title_bar` 为同一先例，安全。
 #[cfg(target_os = "windows")]
-fn schedule_delayed_frame_refresh(hwnd: isize) {
+pub(super) fn schedule_delayed_frame_refresh(hwnd: isize) {
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(24));
         // 句柄失效/复用守卫（reviewer P3-1）：销毁后不再触碰
@@ -553,7 +289,7 @@ impl EdgeCursorState {
 }
 
 #[cfg(target_os = "windows")]
-fn get_hwnd(app: &AppHandle) -> Option<isize> {
+pub(super) fn get_hwnd(app: &AppHandle) -> Option<isize> {
     get_hwnd_for_label(app, "capsule")
 }
 
@@ -573,7 +309,7 @@ pub fn get_hwnd_for_label(app: &AppHandle, label: &str) -> Option<isize> {
 /// （"两层不重叠"）。故面板采用**方角毛玻璃**：Region 方角 = SWCA 方角 = CSS
 /// 方角，四角彻底一致、无分层。阴影由原生 DWM（CS_DROPSHADOW）按方角 Region 投影。
 #[cfg(target_os = "windows")]
-unsafe fn apply_island_region(hwnd: isize) {
+pub(super) unsafe fn apply_island_region(hwnd: isize) {
     let mut cr = RECT {
         left: 0,
         top: 0,
@@ -696,7 +432,7 @@ unsafe extern "system" fn hit_test_subclass(
 ///
 /// 类样式变化后需 SWP_FRAMECHANGED 才能生效，由调用方 refresh_window_frame 覆盖。
 #[cfg(target_os = "windows")]
-unsafe fn set_native_shadow(hwnd: isize, enable: bool) {
+pub(super) unsafe fn set_native_shadow(hwnd: isize, enable: bool) {
     const GCLP_STYLE: i32 = -26;
     const CS_DROPSHADOW: isize = 0x0002_0000;
     let style = unsafe { GetClassLongPtrW(hwnd, GCLP_STYLE) };
@@ -839,7 +575,7 @@ pub unsafe fn strip_title_bar(hwnd: isize) {
 
 /// Use DwmSetWindowAttribute to make the window border transparent.
 #[cfg(target_os = "windows")]
-unsafe fn remove_dwm_border(hwnd: isize) {
+pub(super) unsafe fn remove_dwm_border(hwnd: isize) {
     const DWMWA_COLOR_NONE: u32 = 0xFFFFFFFE;
 
     // DWMWA_BORDER_COLOR = 34 — suppress the DWM frame border.
@@ -895,277 +631,4 @@ unsafe fn remove_dwm_border(hwnd: isize) {
 #[cfg(not(target_os = "windows"))]
 pub fn install_hit_test_subclass(_app: &AppHandle) -> Result<(), String> {
     Ok(())
-}
-
-/// 更新胶囊窗口的形态（胶囊/进度条）与贴边方向，并同步原生圆角区域与命中区域。
-///
-/// 当前产品仅支持**顶部贴边**（前端恒传 edge="top"）；枚举保留 left/right/bottom
-/// 仅为未来扩展预留。胶囊窗口物理尺寸恒定（resizable:false，无任何 setSize 路径），
-/// 同步调用即时应用 Region 即可，无延迟兜底。
-///
-/// `transitioning=true`：pill⇄bar morph 动画开始时由前端立即调用，应用两形态
-/// Region 的并集（中间帧不被旧轮廓裁剪）；动画结束后前端再次调用（省略该参数）
-/// 切换为目标形态的精确 Region。
-///
-/// 影子恒关闭（方案 A：`CapsuleForm::wants_shadow` 恒为 false，过渡/精确调用错序时
-/// 不会产生原生 DWM 投影，消除错位边框/阴影）。
-#[tauri::command]
-pub fn set_capsule_geometry(
-    app: AppHandle,
-    state: tauri::State<'_, EdgeCursorState>,
-    form: String,
-    edge: String,
-    transitioning: Option<bool>,
-) -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    {
-        let transitioning = transitioning.unwrap_or(false);
-        eprintln!(
-            "[PonyClean] set_capsule_geometry: form={form} edge={edge} transitioning={transitioning}"
-        );
-        let geo = CapsuleGeometry {
-            form: match form.as_str() {
-                "bar" => CapsuleForm::Bar,
-                "pill" => CapsuleForm::Pill,
-                _ => return Err(format!("unknown capsule form: {form}")),
-            },
-            edge: match edge.as_str() {
-                "bottom" => ScreenEdge::Bottom,
-                "left" => ScreenEdge::Left,
-                "right" => ScreenEdge::Right,
-                "top" => ScreenEdge::Top,
-                _ => return Err(format!("unknown screen edge: {edge}")),
-            },
-        };
-        *state.geo.lock().unwrap() = geo;
-
-        let hwnd = get_hwnd(&app).ok_or("capsule window not found")?;
-        unsafe {
-            let form_prop: Vec<u16> = GEO_FORM_PROP.encode_utf16().collect();
-            let edge_prop: Vec<u16> = GEO_EDGE_PROP.encode_utf16().collect();
-            SetPropW(
-                hwnd,
-                form_prop.as_ptr(),
-                match geo.form {
-                    CapsuleForm::Bar => FORM_BAR,
-                    CapsuleForm::Pill => FORM_PILL,
-                },
-            );
-            SetPropW(
-                hwnd,
-                edge_prop.as_ptr(),
-                match geo.edge {
-                    ScreenEdge::Bottom => EDGE_BOTTOM,
-                    ScreenEdge::Left => EDGE_LEFT,
-                    ScreenEdge::Right => EDGE_RIGHT,
-                    ScreenEdge::Top => EDGE_TOP,
-                },
-            );
-            apply_capsule_region(hwnd, transitioning);
-        }
-
-        // 不设 40ms 延迟兜底重算（island 路径有，capsule 无）：胶囊窗口
-        // resizable:false 且全仓无 setSize，物理尺寸恒定、client rect 不会
-        // 迟滞稳定；延迟线程反而是竞态载体——醒来时可能用过期模式覆盖
-        // 最新一次同步刚应用的 Region，且无事件纠正（reviewer P2-1）。
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = (&app, &state, form, edge, transitioning);
-    }
-
-    Ok(())
-}
-
-/// 强制指定窗口重算框架并让 DWM 按当前 Region 重投影阴影。
-///
-/// 用途：island 面板收起（hide）后，其方角 Region 的 CS_DROPSHADOW 投影
-/// 可能滞留屏幕（与胶囊贴边条残留同源：DWM 不会仅因窗口隐藏就重绘该
-/// 区域，除非有事件把旧覆盖范围标记为脏）。前端在 `island.hide()` 之后
-/// 调用本命令清除残影；立即刷新一次 + 24ms 延迟二次兜底。
-/// capsule 隐藏路径（island 展开完成时）同样调用，防同类滞留被面板遮蔽。
-#[tauri::command]
-pub fn refresh_window_shadow(app: AppHandle, label: String) -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    {
-        let hwnd = get_hwnd_for_label(&app, &label).ok_or("window not found")?;
-        unsafe {
-            refresh_window_frame(hwnd);
-        }
-        schedule_delayed_frame_refresh(hwnd);
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = (&app, &label);
-    }
-    Ok(())
-}
-
-/// 胶囊窗口所在显示器的工作区（物理像素，排除任务栏等系统区域）
-#[derive(Clone, Serialize)]
-pub struct WorkArea {
-    pub left: i32,
-    pub top: i32,
-    pub right: i32,
-    pub bottom: i32,
-}
-
-/// 返回胶囊窗口所在显示器的工作区（物理像素）。
-///
-/// 贴边定位使用工作区而非完整显示器，避免胶囊/面板被任务栏遮挡。
-#[tauri::command]
-pub fn get_monitor_work_area(app: AppHandle) -> Result<WorkArea, String> {
-    #[cfg(target_os = "windows")]
-    {
-        let Some(hwnd) = get_hwnd_for_label(&app, "capsule") else {
-            return Err("capsule window not found".into());
-        };
-        let mut wr = RECT {
-            left: 0,
-            top: 0,
-            right: 0,
-            bottom: 0,
-        };
-        if unsafe { GetWindowRect(hwnd, &mut wr) } == 0 {
-            return Err("GetWindowRect failed".into());
-        }
-        let center = POINT {
-            x: (wr.left + wr.right) / 2,
-            y: (wr.top + wr.bottom) / 2,
-        };
-        let h_mon = unsafe { MonitorFromPoint(center, MONITOR_DEFAULTTONEAREST) };
-        if h_mon == 0 {
-            return Err("MonitorFromPoint failed".into());
-        }
-        let mut mi = MONITORINFO {
-            cb_size: std::mem::size_of::<MONITORINFO>() as u32,
-            rc_monitor: RECT {
-                left: 0,
-                top: 0,
-                right: 0,
-                bottom: 0,
-            },
-            rc_work: RECT {
-                left: 0,
-                top: 0,
-                right: 0,
-                bottom: 0,
-            },
-            dw_flags: 0,
-        };
-        if unsafe { GetMonitorInfoW(h_mon, &mut mi) } == 0 {
-            return Err("GetMonitorInfoW failed".into());
-        }
-        eprintln!(
-            "[PonyClean] work area: l={} t={} r={} b={}",
-            mi.rc_work.left, mi.rc_work.top, mi.rc_work.right, mi.rc_work.bottom
-        );
-        Ok(WorkArea {
-            left: mi.rc_work.left,
-            top: mi.rc_work.top,
-            right: mi.rc_work.right,
-            bottom: mi.rc_work.bottom,
-        })
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        Err("get_monitor_work_area is only supported on Windows".into())
-    }
-}
-
-#[tauri::command]
-pub fn quit_app(app: AppHandle) {
-    app.exit(0);
-}
-
-/// 前端日志转发（dev 排查用）：把 WebView 的 console 输出到 Rust 终端，
-/// 因为 WebView console 默认不显示在 dev:tauri 的终端里。
-#[tauri::command]
-pub fn log_frontend(level: String, message: String) {
-    eprintln!("[PonyClean][frontend:{level}] {message}");
-}
-
-/// 切换 island 窗口的概要态/展开态高度，并重算圆角裁剪区域与区域化模糊。
-///
-/// 窗口物理高度 = 内容高度 + 阴影边距（顶边贴边无上边距）。
-/// 展开态用于承载监控/清理面板，概要态仅显示摘要条。
-#[tauri::command]
-pub fn set_island_expanded(app: AppHandle, expanded: bool) -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    {
-        let window = app
-            .get_webview_window("island")
-            .ok_or("island window not found")?;
-        let h = if expanded {
-            ISLAND_EXPANDED_H
-        } else {
-            LOGICAL_H
-        };
-        window
-            .set_size(tauri::LogicalSize::new(LOGICAL_W, h))
-            .map_err(|e| e.to_string())?;
-        // 圆角 Region + 无原生阴影（方案 A）：窗口 resize 后客户端矩形可能尚未稳定，
-        // 立即应用一次，并延迟 40ms 重算兜底（与胶囊 set_capsule_geometry 同策略）。
-        // 毛玻璃为窗口级 SWCA Acrylic（apply_island_vibrancy），无需随尺寸重设。
-        // 共享类恒关闭 CS_DROPSHADOW（island 开启会波及 capsule，方案 A 统一去影），
-        // apply_island_region 内的 refresh_window_frame 让样式一次生效。
-        if let Some(hwnd) = get_hwnd_for_label(&app, "island") {
-            unsafe {
-                set_native_shadow(hwnd, false);
-                apply_island_region(hwnd);
-            }
-        }
-        let app2 = app.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(40));
-            if let Some(hwnd) = get_hwnd_for_label(&app2, "island") {
-                unsafe {
-                    apply_island_region(hwnd);
-                }
-            }
-        });
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = (&app, expanded);
-    }
-
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn get_system_idle_ms() -> Result<u64, String> {
-    #[cfg(target_os = "windows")]
-    {
-        let mut li = LastInputInfo {
-            cb_size: std::mem::size_of::<LastInputInfo>() as u32,
-            dw_time: 0,
-        };
-        let ret = unsafe { GetLastInputInfo(&mut li) };
-        if ret == 0 {
-            return Err("GetLastInputInfo failed".into());
-        }
-        let now = unsafe { GetTickCount() };
-        let diff = now.wrapping_sub(li.dw_time);
-        Ok(diff as u64)
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        Err("get_system_idle_ms is only supported on Windows".into())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// 方案 A 机器可查承诺：Pill 与 Bar 均不启用原生 DWM 阴影，
-    /// 彻底消除 GDI 阶梯区域导致的粗糙毛刺和残影问题。
-    #[test]
-    fn shadow_always_disabled() {
-        assert!(!CapsuleForm::Pill.wants_shadow());
-        assert!(!CapsuleForm::Bar.wants_shadow());
-    }
 }
