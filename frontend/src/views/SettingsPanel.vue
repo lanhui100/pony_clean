@@ -839,7 +839,7 @@ function categoryLabel(value: string) {
             <input
               v-model="aiFormApiKey"
               type="password"
-              @input="if (aiFormApiKey.trim()) aiFormClearKey = false"
+              @input="aiFormApiKey.trim() && (aiFormClearKey = false)"
               autocomplete="off"
               :placeholder="
                 aiFormClearKey

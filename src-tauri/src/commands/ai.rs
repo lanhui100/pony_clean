@@ -716,7 +716,7 @@ pub async fn ai_preview_redacted_context(
             "debloat_rules_count": builtin_rules().len(),
             "cleanable_summary": executor.build_cleanable_summary_json(),
         });
-        preview_redacted_context(&raw, &Redactor::default())
+        preview_redacted_context(&raw)
     })
     .await
     .map_err(|e| format!("生成脱敏预览失败: {e}"))
@@ -1355,7 +1355,7 @@ fn clean_safe_targets_sync(target_ids: &[String]) -> Result<(usize, usize), Stri
     }
 
     let del = cleaner::delete_files(&files_to_delete);
-    Ok((del.success, del.failed))
+    Ok((del.success as usize, del.failed as usize))
 }
 
 fn collect_safe_files(dir: &Path, depth: usize, max_files: usize, out: &mut Vec<PathBuf>) {

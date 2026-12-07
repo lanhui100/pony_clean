@@ -176,6 +176,7 @@ mod tests;
 pub(in crate::commands::window) use self::region::*;
 
 pub use self::commands::*;
+#[allow(unused_imports)]
 pub use self::dwm::{BackdropMode, WindowsTier, apply_fluent2_backdrop, apply_round_corners};
 pub use self::region::{EdgeCursorState, install_hit_test_subclass};
 #[cfg(target_os = "windows")]

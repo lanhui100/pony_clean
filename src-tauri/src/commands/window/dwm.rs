@@ -316,6 +316,7 @@ mod win_impl {
 }
 
 #[cfg(windows)]
+#[allow(unused_imports)]
 pub use win_impl::{apply_fluent2_backdrop, apply_round_corners, detect_windows_build};
 
 #[cfg(not(windows))]
