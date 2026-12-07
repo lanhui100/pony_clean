@@ -240,8 +240,6 @@ fn main() {
             commands::cleaner::execute_clean,
             commands::cleaner::empty_recycle_bin,
             commands::cleaner::get_clean_logs,
-            commands::cleaner::get_clean_config,
-            commands::cleaner::save_clean_config,
             commands::disk::start_user_scan,
             commands::disk::cancel_disk_scan,
             commands::disk::delete_large_files,

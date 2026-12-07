@@ -1175,6 +1175,38 @@ mod platform {
 
 /* ═══════════ 单元测试 ═══════════ */
 
+/// 设置 PonyClean 自身开机自启（HKCU Run 键）
+#[cfg(windows)]
+pub fn set_app_autostart(enabled: bool) -> Result<(), String> {
+    use winreg::RegKey;
+    use winreg::enums::HKEY_CURRENT_USER;
+
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let (key, _) = hkcu
+        .create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run")
+        .map_err(|e| format!("打开 Run 键失败: {e}"))?;
+
+    if enabled {
+        let exe = std::env::current_exe().map_err(|e| format!("获取程序路径失败: {e}"))?;
+        let cmd = format!("\"{}\"", exe.to_string_lossy());
+        key.set_value("PonyClean", &cmd)
+            .map_err(|e| format!("写入自启失败: {e}"))?;
+    } else {
+        match key.delete_value("PonyClean") {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("删除自启失败: {e}")),
+        }
+    }
+    Ok(())
+}
+
+/// 非 Windows 平台占位实现
+#[cfg(not(windows))]
+pub fn set_app_autostart(_enabled: bool) -> Result<(), String> {
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
