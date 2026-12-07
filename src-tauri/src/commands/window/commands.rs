@@ -3,8 +3,8 @@ use super::*;
 /// 更新顶边灵动岛（`capsule`）逻辑内容命中矩形（CSS 逻辑 px）。
 ///
 /// 后端按当前窗口 DPI / 客户区尺寸转换为物理像素矩形，存入窗口属性供
-/// `WM_NCHITTEST` 使用：命中内容矩形返回 `HTCLIENT`，其余透明画布返回
-/// `HTTRANSPARENT` 实现 100% 点击穿透（无 `SetWindowRgn`）。
+/// `WM_NCHITTEST` 与跨进程穿透监听使用：命中内容矩形切为交互态，其余透明画布
+/// 动态启用点击穿透（无 `SetWindowRgn`）。
 #[tauri::command]
 pub fn set_capsule_hit_rect(
     app: AppHandle,
@@ -37,6 +37,15 @@ pub fn set_capsule_hit_rect(
     }
 
     Ok(())
+}
+
+/// 同步顶边灵动岛（`capsule`）拖动状态。
+///
+/// 拖动期间通知跨进程穿透监听线程强制保持交互态（`should_passthrough = false`），
+/// 防止高速拖移时鼠标短暂滑出命中区导致脱手。
+#[tauri::command]
+pub fn set_capsule_dragging(state: tauri::State<'_, EdgeCursorState>, dragging: bool) {
+    state.dragging.store(dragging, Ordering::Release);
 }
 
 /// 为控制中心窗口（`island`）应用 Win11 Fluent 2 背景材质（`acrylic` / `mica_alt` / `none`）。

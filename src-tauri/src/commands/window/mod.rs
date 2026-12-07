@@ -1,5 +1,6 @@
 use serde::Serialize;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use tauri::AppHandle;
 
 #[cfg(target_os = "windows")]
@@ -52,6 +53,10 @@ unsafe extern "system" {
     fn GetTickCount() -> u32;
     fn MonitorFromPoint(pt: POINT, dwFlags: u32) -> isize;
     fn GetMonitorInfoW(hMonitor: isize, lpmi: *mut MONITORINFO) -> i32;
+    fn GetCursorPos(lpPoint: *mut POINT) -> i32;
+    fn GetAsyncKeyState(vKey: i32) -> i16;
+    fn IsWindow(hWnd: isize) -> i32;
+    fn IsWindowVisible(hWnd: isize) -> i32;
     fn ScreenToClient(hWnd: isize, lpPoint: *mut POINT) -> i32;
     fn GetClientRect(hWnd: isize, lpRect: *mut RECT) -> i32;
     fn SetPropW(hWnd: isize, lpString: *const u16, hData: isize) -> i32;

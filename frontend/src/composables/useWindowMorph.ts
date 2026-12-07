@@ -438,6 +438,7 @@ export function useWindowMorph(scanning: Ref<boolean>) {
     e.preventDefault()
     e.stopPropagation()
     isDragging.value = true
+    void invoke('set_capsule_dragging', { dragging: true }).catch(() => {})
     dragMoved = false
     clearHoverTimers()
     clearIdleCollapseTimer()
@@ -452,6 +453,7 @@ export function useWindowMorph(scanning: Ref<boolean>) {
 
     const onUp = () => {
       isDragging.value = false
+      void invoke('set_capsule_dragging', { dragging: false }).catch(() => {})
       if (dragMoved) suppressNextCapsuleClick = true
       if (dragRafId !== null) cancelAnimationFrame(dragRafId)
       dragRafId = null
@@ -523,6 +525,7 @@ export function useWindowMorph(scanning: Ref<boolean>) {
   async function startIslandDrag(screenX: number) {
     if (!controlCenterOpen.value) return
     isDragging.value = true
+    void invoke('set_capsule_dragging', { dragging: true }).catch(() => {})
     islandDragActive.value = true
     dragMoved = false
     clearHoverTimers()
@@ -560,6 +563,7 @@ export function useWindowMorph(scanning: Ref<boolean>) {
 
   async function endIslandDrag() {
     isDragging.value = false
+    void invoke('set_capsule_dragging', { dragging: false }).catch(() => {})
     islandDragActive.value = false
     if (dragRafId !== null) cancelAnimationFrame(dragRafId)
     dragRafId = null
@@ -576,9 +580,12 @@ export function useWindowMorph(scanning: Ref<boolean>) {
     capsuleHovered.value = false
     if (isDragging.value && onUpRef) {
       onUpRef()
-    } else if (islandMode.value === 'hover-actions') {
-      islandMode.value = 'compact'
-      resetIdleCollapseTimer()
+    } else {
+      void invoke('set_capsule_dragging', { dragging: false }).catch(() => {})
+      if (islandMode.value === 'hover-actions') {
+        islandMode.value = 'compact'
+        resetIdleCollapseTimer()
+      }
     }
   }
 
@@ -664,6 +671,7 @@ export function useWindowMorph(scanning: Ref<boolean>) {
     unlistenIslandDragEnd?.()
     unlistenLiveAlert?.()
 
+    void invoke('set_capsule_dragging', { dragging: false }).catch(() => {})
     if (isDragging.value) {
       isDragging.value = false
       if (dragRafId !== null) cancelAnimationFrame(dragRafId)
