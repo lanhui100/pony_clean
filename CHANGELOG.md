@@ -8,6 +8,10 @@
 
 <!-- 合并新变更后在此按类型追加条目：- Added: / - Changed: / - Fixed: / - Removed: / - Security:（中文描述） -->
 
+## [0.6.0] - 2026-12-07
+
+<!-- 合并新变更后在此按类型追加条目：- Added: / - Changed: / - Fixed: / - Removed: / - Security:（中文描述） -->
+
 - Added: Win11 声明式瘦身与快照回滚引擎（`pony_core::debloat`）—— 内置 30 条 Safe/Confirm 规则（去广告/推荐、遥测、Copilot/Recall/`WSAIFabricSvc`、白名单预装 UWP），支持 Snapshot-Before-Write 原子回滚、按需单次 UAC 提权（`--elevated-tx`）与更新后配置漂移检测，并将「启动项」Tab 升级为统一「瘦身」面板
 - Added: 监控增强 —— 新增 GPU 占用率、系统与进程级磁盘 I/O 差分采样、30 点环形趋势历史、纯 SVG 迷你波形图（`SparklineChart`）与告警防抖状态机
 - Added: 受控执行型 AI 副驾（`crates/pony_ai`，默认关闭）—— 支持 OpenAI Responses / OpenAI Chat / Anthropic Messages 三线协议与 8 套 Provider 预设、多 Profile 管理、`/models` 拉取与手输、Tool Calling 探测、DPAPI 加密密钥存储、出站强脱敏，以及 L0 只读探针 + L1/L2 用户确认门禁（含 120s 过期/防重放/TOCTOU 校验与一键撤销）+ L3 高危硬拦截
