@@ -13,7 +13,7 @@
 //! 其他工具遗留的 `xxx_disabled` Run 值会被识别为对应应用的"已关闭"形态。
 
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// 自启动项来源
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
