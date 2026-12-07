@@ -112,7 +112,7 @@ impl DiskIoSampler {
     ///
     /// 返回 `(进程级映射, 系统总读 B/s, 系统总写 B/s)`。
     /// - 首次见到的 PID 或同名校验不一致（PID 复用）仅记录基线，返回 `(0, 0)`；
-    /// - 采样间隔不足 [`MIN_DISK_SAMPLE_INTERVAL`] 时沿用上次速率，不更新基线；
+    /// - 采样间隔不足 `MIN_DISK_SAMPLE_INTERVAL` 时沿用上次速率，不更新基线；
     /// - 已退出的 PID 自动清理，避免长时间运行内存泄漏。
     pub fn sample_at(
         &mut self,
