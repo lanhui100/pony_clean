@@ -10,7 +10,7 @@ pub(super) fn lparam_screen_point(lparam: isize) -> POINT {
 }
 
 /// 将 `capsule` 透明画布内的逻辑内容矩形（CSS px）按当前客户区物理尺寸转换为物理像素矩形，
-/// 并钳制在客户区边界内，供 `WM_NCHITTEST` 进行精确命中判定。
+/// 并钳制在客户区边界内，供 `WM_NCHITTEST` 与跨进程穿透监听进行精确命中判定。
 #[cfg(any(target_os = "windows", test))]
 pub(super) fn logical_rect_to_phys(
     rect: LogicalRect,
@@ -41,21 +41,71 @@ pub(super) fn hit_test_point(pt: POINT, rect: PhysicalRect) -> bool {
     rect.w > 0
         && rect.h > 0
         && pt.x >= rect.x
-        && pt.x < rect.x + rect.w
+        && pt.x < rect.x.saturating_add(rect.w)
         && pt.y >= rect.y
-        && pt.y < rect.y + rect.h
+        && pt.y < rect.y.saturating_add(rect.h)
 }
 
-/// 顶边灵动岛窗口状态（保存前端上报的最新逻辑内容命中矩形）。
+/// 计算当前帧 `capsule` 窗口是否应处于跨进程点击穿透态（`true` = 穿透，`false` = 交互）。
+///
+/// 规则：
+/// - **拖动防脱手**：当 `dragging == true`，或当前处于交互态（`!currently_passthrough`）且
+///   鼠标左键按下（`lbutton_down == true`）时，强制返回 `false`（保持交互态），防止高速拖动脱手。
+/// - **滞回防丢 `mouseleave`**：
+///   - 当前为穿透态（`currently_passthrough == true`）时，光标进入精确 `rect` 即切回交互态（`false`）；
+///   - 当前为交互态（`currently_passthrough == false`）时，光标移出 `rect` 外扩 `exit_margin_px` 后才切回穿透态（`true`），
+///     确保前端 DOM 稳定收到 `mouseleave` 事件、悬停快捷条不会卡死不收起。
+#[cfg(any(target_os = "windows", test))]
+pub(super) fn decide_clickthrough(
+    pt: POINT,
+    rect: PhysicalRect,
+    currently_passthrough: bool,
+    dragging: bool,
+    lbutton_down: bool,
+    exit_margin_px: i32,
+) -> bool {
+    if dragging || (!currently_passthrough && lbutton_down) {
+        return false;
+    }
+    if currently_passthrough && lbutton_down {
+        return true;
+    }
+
+    if currently_passthrough {
+        !hit_test_point(pt, rect)
+    } else {
+        if rect.w <= 0 || rect.h <= 0 {
+            return true;
+        }
+        let margin = exit_margin_px.max(0);
+        let expanded = PhysicalRect {
+            x: rect.x.saturating_sub(margin),
+            y: rect.y.saturating_sub(margin),
+            w: rect.w.saturating_add(margin.saturating_mul(2)),
+            h: rect.h.saturating_add(margin.saturating_mul(2)),
+        };
+        !hit_test_point(pt, expanded)
+    }
+}
+
+/// 顶边灵动岛窗口状态（保存前端上报的最新逻辑内容命中矩形与拖动锁定状态）。
 pub struct EdgeCursorState {
     pub hit_rect: Mutex<LogicalRect>,
+    pub dragging: Arc<AtomicBool>,
 }
 
 impl EdgeCursorState {
     pub fn new() -> Self {
         Self {
             hit_rect: Mutex::new(DEFAULT_CAPSULE_HIT_RECT),
+            dragging: Arc::new(AtomicBool::new(false)),
         }
+    }
+}
+
+impl Default for EdgeCursorState {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -73,7 +123,7 @@ pub fn get_hwnd_for_label(app: &AppHandle, label: &str) -> Option<isize> {
     }
 }
 
-/// 将物理像素命中矩形写入 `capsule` 窗口属性，供 `WM_NCHITTEST` 无锁读取。
+/// 将物理像素命中矩形写入 `capsule` 窗口属性，供 `WM_NCHITTEST` 与穿透监听无锁读取。
 #[cfg(target_os = "windows")]
 pub(super) unsafe fn store_capsule_hit_rect_phys(hwnd: isize, rect: PhysicalRect) {
     let prop_x: Vec<u16> = HIT_RECT_X_PROP.encode_utf16().collect();
@@ -146,6 +196,95 @@ pub(super) unsafe fn apply_capsule_hit_rect(
     Ok(())
 }
 
+/// 启动 `capsule` 透明画布跨进程动态点击穿透监听线程（每 25ms 轮询一次）。
+///
+/// 通过 Tauri 原生 `set_ignore_cursor_events` 边沿触发切换穿透态，绝不手动强加
+/// `WS_EX_LAYERED` 破坏 WebView2 DirectComposition 透明渲染。
+#[cfg(target_os = "windows")]
+fn spawn_capsule_clickthrough_watcher(app: &AppHandle, hwnd: isize) {
+    const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
+    const EXIT_MARGIN_LOGICAL_PX: f64 = 6.0;
+    const VK_LBUTTON: i32 = 0x01;
+
+    let Some(capsule_window) = app.get_webview_window("capsule") else {
+        return;
+    };
+    let dragging = app.state::<EdgeCursorState>().dragging.clone();
+
+    // 启动初始态设为穿透，防止刚启动时透明画布两侧挡住下层桌面/应用
+    let _ = capsule_window.set_ignore_cursor_events(true);
+
+    let spawn_res = std::thread::Builder::new()
+        .name("capsule-clickthrough".into())
+        .spawn(move || {
+            let mut passthrough = true;
+
+            loop {
+                std::thread::sleep(POLL_INTERVAL);
+
+                if unsafe { IsWindow(hwnd) } == 0 {
+                    break;
+                }
+
+                if unsafe { IsWindowVisible(hwnd) } == 0 {
+                    if !passthrough {
+                        passthrough = true;
+                        let _ = capsule_window.set_ignore_cursor_events(true);
+                    }
+                    continue;
+                }
+
+                let Some(rect) = (unsafe { read_capsule_hit_rect_phys(hwnd) }) else {
+                    continue;
+                };
+
+                let mut pt = POINT { x: 0, y: 0 };
+                if unsafe { GetCursorPos(&mut pt) } == 0 {
+                    continue;
+                }
+                if unsafe { ScreenToClient(hwnd, &mut pt) } == 0 {
+                    continue;
+                }
+
+                let mut cr = RECT {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                };
+                let exit_margin_px =
+                    if unsafe { GetClientRect(hwnd, &mut cr) } != 0 && (cr.right - cr.left) > 0 {
+                        let dpr = (cr.right - cr.left) as f64 / CAPSULE_CANVAS_W as f64;
+                        (EXIT_MARGIN_LOGICAL_PX * dpr).round().max(1.0) as i32
+                    } else {
+                        EXIT_MARGIN_LOGICAL_PX as i32
+                    };
+
+                let is_dragging = dragging.load(Ordering::Acquire);
+                // 最高位 0x8000 为 1（i16 < 0）表示左键当前按下
+                let lbutton_down = unsafe { GetAsyncKeyState(VK_LBUTTON) } < 0;
+
+                let should_passthrough = decide_clickthrough(
+                    pt,
+                    rect,
+                    passthrough,
+                    is_dragging,
+                    lbutton_down,
+                    exit_margin_px,
+                );
+
+                if should_passthrough != passthrough {
+                    passthrough = should_passthrough;
+                    let _ = capsule_window.set_ignore_cursor_events(should_passthrough);
+                }
+            }
+        });
+
+    if let Err(e) = spawn_res {
+        eprintln!("[PonyClean] Failed to spawn capsule-clickthrough thread: {e}");
+    }
+}
+
 // ─── WM_NCHITTEST subclass（零 SetWindowRgn / 零 CS_DROPSHADOW） ───
 
 /// 窗口子类化过程：
@@ -216,7 +355,7 @@ pub fn install_hit_test_subclass(app: &AppHandle) -> Result<(), String> {
     const GWL_EXSTYLE: i32 = -20;
     const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
 
-    // 1. 顶边灵动岛（capsule）：纯透明 420×72 画布，零 SetWindowRgn、零原生阴影、仅 WM_NCHITTEST 穿透
+    // 1. 顶边灵动岛（capsule）：纯透明 420×72 画布，零 SetWindowRgn、零原生阴影、动态跨进程点击穿透
     if let Some(window) = app.get_webview_window("capsule") {
         let _ = window.set_decorations(false);
         let _ = window.set_effects(None);
@@ -240,6 +379,7 @@ pub fn install_hit_test_subclass(app: &AppHandle) -> Result<(), String> {
             let _ = apply_capsule_hit_rect(hwnd, DEFAULT_CAPSULE_HIT_RECT);
             eprintln!("[PonyClean] Prepared dynamic island canvas: capsule");
         }
+        spawn_capsule_clickthrough_watcher(app, hwnd);
     }
 
     // 2. 控制中心（island）：460×560，保留 DWM 非客户区合成能力以启用 Win11 原生圆角 + Acrylic/Mica

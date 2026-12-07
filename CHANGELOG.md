@@ -8,6 +8,8 @@
 
 <!-- 合并新变更后在此按类型追加条目：- Added: / - Changed: / - Fixed: / - Removed: / - Security:（中文描述） -->
 
+- Fixed: 顶边灵动岛胶囊两侧透明画布阻挡下层其他应用与桌面鼠标点击 —— 由 `WM_NCHITTEST` 同线程穿透改用 `capsule-clickthrough` 光标监听线程 + `set_ignore_cursor_events` 动态跨进程穿透（含 6px 离开滞回防丢 `mouseleave`、拖动/左键防脱手与穿透态不抢占下层拖动守卫）
+
 ## [0.6.2] - 2026-12-07
 
 <!-- 合并新变更后在此按类型追加条目：- Added: / - Changed: / - Fixed: / - Removed: / - Security:（中文描述） -->

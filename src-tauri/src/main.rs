@@ -253,6 +253,7 @@ fn main() {
             commands::window::quit_app,
             commands::window::get_system_idle_ms,
             commands::window::set_capsule_hit_rect,
+            commands::window::set_capsule_dragging,
             commands::window::set_island_backdrop,
             commands::window::get_monitor_work_area,
             commands::window::log_frontend,
