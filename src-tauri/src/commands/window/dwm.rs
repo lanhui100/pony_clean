@@ -160,7 +160,7 @@ mod win_impl {
             if module == 0 {
                 return 0;
             }
-            let addr = GetProcAddress(module, b"RtlGetVersion\0".as_ptr());
+            let addr = GetProcAddress(module, c"RtlGetVersion".as_ptr().cast());
             if addr.is_null() {
                 return 0;
             }
@@ -210,7 +210,7 @@ mod win_impl {
             if user32 == 0 {
                 return Err("GetModuleHandleW(user32.dll) failed".into());
             }
-            let addr = GetProcAddress(user32, b"SetWindowCompositionAttribute\0".as_ptr());
+            let addr = GetProcAddress(user32, c"SetWindowCompositionAttribute".as_ptr().cast());
             if addr.is_null() {
                 return Err("SetWindowCompositionAttribute not found".into());
             }
@@ -296,10 +296,10 @@ mod win_impl {
             }
             WindowsTier::Win11_21H2 => {
                 let _ = apply_round_corners(hwnd);
-                if mode != BackdropMode::None {
-                    if let Err(e) = apply_swca_acrylic_fallback(hwnd, (26, 24, 21, 145)) {
-                        eprintln!("[PonyClean] Win11 21H2 SWCA fallback failed: {e}");
-                    }
+                if mode != BackdropMode::None
+                    && let Err(e) = apply_swca_acrylic_fallback(hwnd, (26, 24, 21, 145))
+                {
+                    eprintln!("[PonyClean] Win11 21H2 SWCA fallback failed: {e}");
                 }
                 eprintln!(
                     "[PonyClean] Win11 21H2 round corners + fallback applied (build={build})"

@@ -40,10 +40,10 @@ fn apply_island_vibrancy(app: &tauri::AppHandle) {
     #[cfg(target_os = "windows")]
     {
         use commands::window::{BackdropMode, apply_fluent2_backdrop, get_hwnd_for_label};
-        if let Some(hwnd) = get_hwnd_for_label(app, "island") {
-            if let Err(e) = apply_fluent2_backdrop(hwnd, BackdropMode::Acrylic) {
-                eprintln!("[PonyClean] Fluent 2 backdrop failed (fallback to CSS glass): {e}");
-            }
+        if let Some(hwnd) = get_hwnd_for_label(app, "island")
+            && let Err(e) = apply_fluent2_backdrop(hwnd, BackdropMode::Acrylic)
+        {
+            eprintln!("[PonyClean] Fluent 2 backdrop failed (fallback to CSS glass): {e}");
         }
     }
     #[cfg(not(target_os = "windows"))]
