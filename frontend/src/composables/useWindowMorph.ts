@@ -1,27 +1,31 @@
 import { ref, watch, onMounted, onUnmounted, nextTick, type Ref } from 'vue'
-import { getCurrentWindow, PhysicalPosition, Window } from '@tauri-apps/api/window'
+import {
+  getCurrentWindow,
+  PhysicalPosition,
+  PhysicalSize,
+  Window,
+} from '@tauri-apps/api/window'
 import { invoke } from '@tauri-apps/api/core'
 import { emitTo, listen, type UnlistenFn } from '@tauri-apps/api/event'
 import {
   WINDOW_MORPH,
+  canvasSizeForEdge,
+  computeCanvasWindowPosition,
+  computeControlCenterPosition,
+  defaultOffsetForEdge,
   hitRectForMode,
+  resolveDockEdgeForDrag,
+  type DockEdge,
   type DynamicIslandMode,
   type LiveAlertPayload,
+  type MonitorBounds,
 } from '@/lib/windowMorphConfig'
 
 const win = getCurrentWindow()
 const DOCK_KEY = 'ponyclean.dock'
 
-interface MonitorBounds {
-  left: number
-  top: number
-  right: number
-  bottom: number
-  width: number
-}
-
-function clamp(v: number, min: number, max: number): number {
-  return Math.max(min, Math.min(v, max))
+function isValidDockEdge(val: unknown): val is DockEdge {
+  return val === 'top' || val === 'left' || val === 'right'
 }
 
 export function useWindowMorph(scanning: Ref<boolean>) {
@@ -34,26 +38,28 @@ export function useWindowMorph(scanning: Ref<boolean>) {
   const controlCenterOpen = ref(false)
   const controlCenterPinned = ref(false)
 
-  // 胶囊沿工作区顶边的水平位置（物理像素，距工作区 left 的 X 偏移）
-  const dockX = ref(0)
+  // ─── 贴边状态（支持 top / left / right 三边） ───
+  const dockEdge = ref<DockEdge>('top')
+  /** 沿当前停靠边的物理偏移：top 为距工作区 left 的 X 偏移；left/right 为距工作区 top 的 Y 偏移 */
+  const dockOffset = ref(0)
 
-  // ─── 拖动状态（沿顶边水平拖动） ───
+  // ─── 2D 拖动状态（支持沿边滑动与拖向任意支持边自动吸附切换） ───
   let currentWinX = 0
   let currentWinY = 0
   let dragStartX = 0
-  let dragStartWinX = 0
+  let dragStartY = 0
+  let dragStartCenterX = 0
+  let dragStartCenterY = 0
   const isDragging = ref(false)
   let dragMoved = false
   let dragRafId: number | null = null
-  let pendingDragX: number | null = null
+  let pendingDragCenter: { x: number; y: number } | null = null
   let onMoveRef: ((e: MouseEvent) => void) | null = null
   let onUpRef: (() => void) | null = null
   let suppressNextCapsuleClick = false
 
   // 面板态同步拖动
   const islandDragActive = ref(false)
-  let islandDragOffsetX = 0
-  let islandCurrentY = 0
 
   // ─── 定时器 ───
   let idleCollapseTimer: ReturnType<typeof setTimeout> | null = null
@@ -71,16 +77,23 @@ export function useWindowMorph(scanning: Ref<boolean>) {
   let unlistenIslandDragMove: UnlistenFn | null = null
   let unlistenIslandDragEnd: UnlistenFn | null = null
   let unlistenLiveAlert: UnlistenFn | null = null
+  let unlistenSetDockEdge: UnlistenFn | null = null
 
-  /** ─── 实时上报内容命中矩形给 Rust（WM_NCHITTEST 穿透） ─── */
-  async function syncHitRect(mode: DynamicIslandMode = islandMode.value) {
-    const rect = hitRectForMode(mode)
+  /** ─── 实时上报逻辑画布尺寸与内容命中矩形给 Rust（WM_NCHITTEST + 跨进程穿透） ─── */
+  async function syncHitRect(
+    mode: DynamicIslandMode = islandMode.value,
+    edge: DockEdge = dockEdge.value,
+  ) {
+    const rect = hitRectForMode(mode, edge)
+    const canvas = canvasSizeForEdge(edge)
     try {
       await invoke('set_capsule_hit_rect', {
         x: rect.x,
         y: rect.y,
         w: rect.w,
         h: rect.h,
+        canvasW: canvas.w,
+        canvasH: canvas.h,
       })
     } catch (e) {
       console.warn('set_capsule_hit_rect failed:', e)
@@ -88,7 +101,7 @@ export function useWindowMorph(scanning: Ref<boolean>) {
   }
 
   watch(islandMode, (mode) => {
-    void syncHitRect(mode)
+    void syncHitRect(mode, dockEdge.value)
   })
 
   /** ─── 显示器工作区（物理像素，排除任务栏） ─── */
@@ -104,6 +117,7 @@ export function useWindowMorph(scanning: Ref<boolean>) {
           right: wa.right,
           bottom: wa.bottom,
           width: wa.right - wa.left,
+          height: wa.bottom - wa.top,
         }
       }
     } catch {
@@ -118,6 +132,7 @@ export function useWindowMorph(scanning: Ref<boolean>) {
           right: m.position.x + m.size.width,
           bottom: m.position.y + m.size.height,
           width: m.size.width,
+          height: m.size.height,
         }
       }
     } catch {
@@ -125,12 +140,14 @@ export function useWindowMorph(scanning: Ref<boolean>) {
     }
     const dpr = window.devicePixelRatio || 1
     const width = Math.round(window.screen.width * dpr)
+    const height = Math.round(window.screen.height * dpr)
     return {
       left: 0,
       top: 0,
       right: width,
-      bottom: Math.round(window.screen.height * dpr),
+      bottom: height,
       width,
+      height,
     }
   }
 
@@ -138,40 +155,104 @@ export function useWindowMorph(scanning: Ref<boolean>) {
     return Window.getByLabel('island').catch(() => null)
   }
 
-  /** ─── 水平位置持久化 ─── */
+  /** ─── 停靠边与位置持久化（向后兼容旧版 `{ x }`） ─── */
   function persistDock() {
     try {
-      localStorage.setItem(DOCK_KEY, JSON.stringify({ x: dockX.value }))
+      localStorage.setItem(
+        DOCK_KEY,
+        JSON.stringify({
+          edge: dockEdge.value,
+          offset: dockOffset.value,
+          x: dockEdge.value === 'top' ? dockOffset.value : undefined,
+        }),
+      )
     } catch {
       // 忽略存储异常
     }
   }
 
-  function loadDock(): { x: number } | null {
+  function loadDock(): { edge: DockEdge; offset: number } | null {
     try {
       const raw = localStorage.getItem(DOCK_KEY)
       if (!raw) return null
       const obj = JSON.parse(raw)
-      if (typeof obj.x === 'number' && Number.isFinite(obj.x)) return { x: obj.x }
+      if (isValidDockEdge(obj.edge) && typeof obj.offset === 'number' && Number.isFinite(obj.offset)) {
+        return { edge: obj.edge, offset: obj.offset }
+      }
+      if (typeof obj.x === 'number' && Number.isFinite(obj.x)) {
+        return { edge: 'top', offset: obj.x }
+      }
     } catch {
-      // 解析失败回退默认居中
+      // 解析失败回退默认顶边居中
     }
     return null
   }
 
-  /** 应用灵动岛画布窗口位置（贴工作区顶边，水平钳制）并同步命中矩形 */
+  function broadcastDockEdge() {
+    emitTo('island', 'capsule-dock-edge-changed', { edge: dockEdge.value }).catch(() => {})
+  }
+
+  /** 原子应用画布窗口物理位置、物理尺寸与逻辑命中矩形 */
+  async function applyBounds(
+    edge: DockEdge,
+    offset: number,
+    monitor: MonitorBounds,
+    dpr: number,
+  ) {
+    const pos = computeCanvasWindowPosition(edge, offset, monitor, dpr)
+    const canvas = canvasSizeForEdge(edge)
+    const rect = hitRectForMode(islandMode.value, edge)
+
+    try {
+      await invoke('set_capsule_bounds', {
+        x: pos.x,
+        y: pos.y,
+        physW: pos.physW,
+        physH: pos.physH,
+        canvasW: canvas.w,
+        canvasH: canvas.h,
+        hitX: rect.x,
+        hitY: rect.y,
+        hitW: rect.w,
+        hitH: rect.h,
+      })
+    } catch {
+      await win.setSize(new PhysicalSize(pos.physW, pos.physH)).catch(() => {})
+      await win.setPosition(new PhysicalPosition(pos.x, pos.y)).catch(() => {})
+      await syncHitRect(islandMode.value, edge)
+    }
+
+    currentWinX = pos.x
+    currentWinY = pos.y
+    dockOffset.value = pos.clampedOffset
+  }
+
+  /** 应用灵动岛画布窗口位置（按当前停靠边钳制）并持久化 */
   async function applyCanvasPosition() {
     const dpr = window.devicePixelRatio || 1
     const monitor = await getMonitorBounds()
-    const winW = Math.round(WINDOW_MORPH.capsuleCanvasW * dpr)
-    const maxX = Math.max(monitor.left, monitor.right - winW)
-    const x = clamp(monitor.left + dockX.value, monitor.left, maxX)
-    dockX.value = x - monitor.left
-    await win.setPosition(new PhysicalPosition(x, monitor.top)).catch(() => {})
-    currentWinX = x
-    currentWinY = monitor.top
-    await syncHitRect(islandMode.value)
+    await applyBounds(dockEdge.value, dockOffset.value, monitor, dpr)
     persistDock()
+  }
+
+  /** 切换停靠边（顶边 / 左边 / 右边）并居中到目标边 */
+  async function setDockEdge(edge: DockEdge) {
+    if (!isValidDockEdge(edge)) return
+    const dpr = window.devicePixelRatio || 1
+    const monitor = await getMonitorBounds()
+    dockEdge.value = edge
+    dockOffset.value = defaultOffsetForEdge(edge, monitor, dpr)
+    if (islandMode.value === 'idle') {
+      islandMode.value = 'compact'
+    }
+    await applyBounds(edge, dockOffset.value, monitor, dpr)
+    persistDock()
+    broadcastDockEdge()
+    if (controlCenterOpen.value) {
+      const island = await getIslandWindow()
+      if (island) await positionControlCenter(island)
+    }
+    resetIdleCollapseTimer()
   }
 
   /** 重置灵动岛到主屏顶边居中（托盘菜单“重置胶囊位置”触发） */
@@ -183,9 +264,12 @@ export function useWindowMorph(scanning: Ref<boolean>) {
     }
     const dpr = window.devicePixelRatio || 1
     const monitor = await getMonitorBounds()
-    dockX.value = Math.round((monitor.width - Math.round(WINDOW_MORPH.capsuleCanvasW * dpr)) / 2)
+    dockEdge.value = 'top'
+    dockOffset.value = defaultOffsetForEdge('top', monitor, dpr)
     islandMode.value = 'compact'
-    await applyCanvasPosition()
+    await applyBounds('top', dockOffset.value, monitor, dpr)
+    persistDock()
+    broadcastDockEdge()
     await win.show().catch(() => {})
     if (controlCenterOpen.value) {
       const island = await getIslandWindow()
@@ -271,7 +355,6 @@ export function useWindowMorph(scanning: Ref<boolean>) {
     liveAlertTimer = setTimeout(() => {
       liveAlertTimer = null
       if (capsuleHovered.value) {
-        // 悬停查看告警时延后回退
         scheduleLiveAlertAutoDismiss()
         return
       }
@@ -342,23 +425,14 @@ export function useWindowMorph(scanning: Ref<boolean>) {
     const dpr = window.devicePixelRatio || 1
     const monitor = await getMonitorBounds()
     const capsulePos = await win.outerPosition().catch(() => ({ x: currentWinX, y: currentWinY }))
-    const capsuleW = Math.round(WINDOW_MORPH.capsuleCanvasW * dpr)
-    const panelW = Math.round(WINDOW_MORPH.controlCenterW * dpr)
-    const panelH = Math.round(WINDOW_MORPH.controlCenterH * dpr)
-    const edgePx = Math.round(WINDOW_MORPH.edgePadding * dpr)
-
-    const rect = hitRectForMode(islandMode.value === 'idle' ? 'compact' : islandMode.value)
-    const anchorBottomLogical = rect.y + rect.h + WINDOW_MORPH.controlCenterGap
-    const desiredY = capsulePos.y + Math.round(anchorBottomLogical * dpr)
-    const maxY = Math.max(monitor.top, monitor.bottom - panelH - edgePx)
-    const y = clamp(desiredY, monitor.top, maxY)
-
-    const centerX = capsulePos.x + Math.round(capsuleW / 2)
-    const maxX = Math.max(monitor.left + edgePx, monitor.right - panelW - edgePx)
-    const x = clamp(centerX - Math.round(panelW / 2), monitor.left + edgePx, maxX)
-
-    islandCurrentY = y
-    await island.setPosition(new PhysicalPosition(x, y)).catch(() => {})
+    const pos = computeControlCenterPosition(
+      dockEdge.value,
+      capsulePos,
+      islandMode.value,
+      monitor,
+      dpr,
+    )
+    await island.setPosition(new PhysicalPosition(pos.x, pos.y)).catch(() => {})
   }
 
   async function openControlCenter(targetTab?: string) {
@@ -369,13 +443,14 @@ export function useWindowMorph(scanning: Ref<boolean>) {
       hideWatchdog = null
     }
     clearIdleCollapseTimer()
-    if (islandMode.value === 'idle') {
+    if (islandMode.value === 'idle' || (dockEdge.value !== 'top' && islandMode.value === 'hover-actions')) {
       islandMode.value = 'compact'
     }
     await positionControlCenter(island)
     await emitTo('island', 'island-enter', {
       targetTab,
       pinned: controlCenterPinned.value,
+      dockEdge: dockEdge.value,
     }).catch(() => {})
     await island.show().catch(() => {})
     await island.setFocus().catch(() => {})
@@ -401,7 +476,6 @@ export function useWindowMorph(scanning: Ref<boolean>) {
     controlCenterOpen.value = false
     emitTo('island', 'island-leave').catch(() => {})
     if (hideWatchdog) clearTimeout(hideWatchdog)
-    // 兜底隐藏，防止 motion-v 动画回调未触发导致透明残窗
     hideWatchdog = setTimeout(() => {
       void finalizeHideControlCenter()
     }, 260)
@@ -413,7 +487,6 @@ export function useWindowMorph(scanning: Ref<boolean>) {
     if (controlCenterOpen.value) {
       closeControlCenter(true)
     } else {
-      // 若刚刚由控制中心失焦触发收起（例如用户点击胶囊收起），忽略 250ms 内的重开点击
       if (Date.now() - lastBlurClosedAt < 250) return
       void openControlCenter()
     }
@@ -429,7 +502,17 @@ export function useWindowMorph(scanning: Ref<boolean>) {
     toggleControlCenter()
   }
 
-  /** ─── 沿顶边水平拖动（支持与展开中的控制中心同步移动） ─── */
+  /** 计算当前胶囊内容中心的屏幕物理坐标，作为 2D 拖动基准点 */
+  function captureCurrentCapsuleCenter(): { x: number; y: number } {
+    const dpr = window.devicePixelRatio || 1
+    const rect = hitRectForMode(islandMode.value, dockEdge.value)
+    return {
+      x: currentWinX + Math.round((rect.x + rect.w / 2) * dpr),
+      y: currentWinY + Math.round((rect.y + rect.h / 2) * dpr),
+    }
+  }
+
+  /** ─── 2D 自由拖动（沿顶/左/右边滑动，拖近其他边自动吸附切换） ─── */
   function onCapsuleDragStart(e: MouseEvent) {
     if (e.button !== 0) return
     const target = e.target as HTMLElement | null
@@ -444,11 +527,14 @@ export function useWindowMorph(scanning: Ref<boolean>) {
     clearIdleCollapseTimer()
 
     dragStartX = e.screenX
-    dragStartWinX = currentWinX
-    pendingDragX = null
+    dragStartY = e.screenY
+    const center = captureCurrentCapsuleCenter()
+    dragStartCenterX = center.x
+    dragStartCenterY = center.y
+    pendingDragCenter = null
 
     const onMove = (ev: MouseEvent) => {
-      handleDragMove(ev.screenX)
+      handleDragMove(ev.screenX, ev.screenY)
     }
 
     const onUp = () => {
@@ -457,8 +543,10 @@ export function useWindowMorph(scanning: Ref<boolean>) {
       if (dragMoved) suppressNextCapsuleClick = true
       if (dragRafId !== null) cancelAnimationFrame(dragRafId)
       dragRafId = null
-      if (pendingDragX !== null) void applyDragPosition(pendingDragX)
-      pendingDragX = null
+      if (pendingDragCenter !== null) {
+        void applyDragPosition(pendingDragCenter.x, pendingDragCenter.y)
+      }
+      pendingDragCenter = null
       document.removeEventListener('mousemove', onMove)
       document.removeEventListener('mouseup', onUp)
       onMoveRef = null
@@ -476,24 +564,39 @@ export function useWindowMorph(scanning: Ref<boolean>) {
     document.addEventListener('mouseup', onUp)
   }
 
-  async function applyDragPosition(targetX: number) {
+  async function applyDragPosition(targetCenterX: number, targetCenterY: number) {
     const dpr = window.devicePixelRatio || 1
     const monitor = await getMonitorBounds()
-    const winW = Math.round(WINDOW_MORPH.capsuleCanvasW * dpr)
-    const maxX = Math.max(monitor.left, monitor.right - winW)
-    const clampedX = clamp(targetX, monitor.left, maxX)
-    await win.setPosition(new PhysicalPosition(clampedX, monitor.top)).catch(() => {})
-    currentWinX = clampedX
-    currentWinY = monitor.top
-    if (controlCenterOpen.value && !islandDragActive.value) {
+    const prevEdge = dockEdge.value
+    const nextEdge = resolveDockEdgeForDrag(prevEdge, targetCenterX, targetCenterY, monitor, dpr)
+    const canvas = canvasSizeForEdge(nextEdge)
+    const physW = Math.round(canvas.w * dpr)
+    const physH = Math.round(canvas.h * dpr)
+
+    const rawOffset =
+      nextEdge === 'top'
+        ? targetCenterX - Math.round(physW / 2) - monitor.left
+        : targetCenterY - Math.round(physH / 2) - monitor.top
+
+    if (nextEdge !== prevEdge) {
+      dockEdge.value = nextEdge
+      await applyBounds(nextEdge, rawOffset, monitor, dpr)
+      broadcastDockEdge()
+    } else {
+      const pos = computeCanvasWindowPosition(nextEdge, rawOffset, monitor, dpr)
+      await win.setPosition(new PhysicalPosition(pos.x, pos.y)).catch(() => {})
+      currentWinX = pos.x
+      currentWinY = pos.y
+      dockOffset.value = pos.clampedOffset
+    }
+
+    if (controlCenterOpen.value) {
       const island = await getIslandWindow()
       if (island) await positionControlCenter(island)
     }
   }
 
   async function finishDrag() {
-    const monitor = await getMonitorBounds()
-    dockX.value = currentWinX - monitor.left
     await applyCanvasPosition()
     if (controlCenterOpen.value) {
       const island = await getIslandWindow()
@@ -502,27 +605,30 @@ export function useWindowMorph(scanning: Ref<boolean>) {
     resetIdleCollapseTimer()
   }
 
-  function handleDragMove(screenX: number) {
+  function handleDragMove(screenX: number, screenY: number) {
     if (!isDragging.value) return
     const dx = screenX - dragStartX
-    if (!dragMoved && Math.abs(dx) >= WINDOW_MORPH.dragStartThreshold) dragMoved = true
+    const dy = screenY - dragStartY
+    if (!dragMoved && Math.hypot(dx, dy) >= WINDOW_MORPH.dragStartThreshold) dragMoved = true
     if (!dragMoved) return
     const dpr = window.devicePixelRatio || 1
-    pendingDragX = dragStartWinX + Math.round(dx * dpr)
+    pendingDragCenter = {
+      x: dragStartCenterX + Math.round(dx * dpr),
+      y: dragStartCenterY + Math.round(dy * dpr),
+    }
     if (dragRafId === null) {
       dragRafId = requestAnimationFrame(() => {
         dragRafId = null
-        const targetX = pendingDragX
-        pendingDragX = null
-        if (targetX === null) return
-        void applyDragPosition(targetX)
-        if (islandDragActive.value) void moveIslandWithCapsule()
+        const target = pendingDragCenter
+        pendingDragCenter = null
+        if (target === null) return
+        void applyDragPosition(target.x, target.y)
       })
     }
   }
 
-  /** ─── 面板态同步拖动（按住控制中心空白处横向拖动） ─── */
-  async function startIslandDrag(screenX: number) {
+  /** ─── 面板态同步拖动（按住控制中心空白处拖动，支持沿边滑动与切边） ─── */
+  async function startIslandDrag(screenX: number, screenY: number) {
     if (!controlCenterOpen.value) return
     isDragging.value = true
     void invoke('set_capsule_dragging', { dragging: true }).catch(() => {})
@@ -531,34 +637,11 @@ export function useWindowMorph(scanning: Ref<boolean>) {
     clearHoverTimers()
     clearIdleCollapseTimer()
     dragStartX = screenX
-    dragStartWinX = currentWinX
-    pendingDragX = null
-
-    const dpr = window.devicePixelRatio || 1
-    const island = await getIslandWindow()
-    if (island) {
-      const ip = await island.outerPosition().catch(() => null)
-      if (ip) {
-        islandDragOffsetX = ip.x - currentWinX
-        islandCurrentY = ip.y
-      } else {
-        islandDragOffsetX = Math.round(
-          ((WINDOW_MORPH.capsuleCanvasW - WINDOW_MORPH.controlCenterW) * dpr) / 2,
-        )
-      }
-    }
-  }
-
-  async function moveIslandWithCapsule() {
-    const island = await getIslandWindow()
-    if (!island) return
-    const dpr = window.devicePixelRatio || 1
-    const monitor = await getMonitorBounds()
-    const edgePx = Math.round(WINDOW_MORPH.edgePadding * dpr)
-    const panelW = Math.round(WINDOW_MORPH.controlCenterW * dpr)
-    const maxX = Math.max(monitor.left + edgePx, monitor.right - panelW - edgePx)
-    const x = clamp(currentWinX + islandDragOffsetX, monitor.left + edgePx, maxX)
-    await island.setPosition(new PhysicalPosition(x, islandCurrentY)).catch(() => {})
+    dragStartY = screenY
+    const center = captureCurrentCapsuleCenter()
+    dragStartCenterX = center.x
+    dragStartCenterY = center.y
+    pendingDragCenter = null
   }
 
   async function endIslandDrag() {
@@ -567,8 +650,10 @@ export function useWindowMorph(scanning: Ref<boolean>) {
     islandDragActive.value = false
     if (dragRafId !== null) cancelAnimationFrame(dragRafId)
     dragRafId = null
-    if (pendingDragX !== null) await applyDragPosition(pendingDragX)
-    pendingDragX = null
+    if (pendingDragCenter !== null) {
+      await applyDragPosition(pendingDragCenter.x, pendingDragCenter.y)
+    }
+    pendingDragCenter = null
     if (dragMoved) {
       await finishDrag()
     } else {
@@ -597,16 +682,17 @@ export function useWindowMorph(scanning: Ref<boolean>) {
 
     const saved = loadDock()
     try {
+      const dpr = window.devicePixelRatio || 1
+      const monitor = await getMonitorBounds()
       if (saved) {
-        dockX.value = saved.x
+        dockEdge.value = saved.edge
+        dockOffset.value = saved.offset
       } else {
-        const dpr = window.devicePixelRatio || 1
-        const monitor = await getMonitorBounds()
-        dockX.value = Math.round(
-          (monitor.width - Math.round(WINDOW_MORPH.capsuleCanvasW * dpr)) / 2,
-        )
+        dockEdge.value = 'top'
+        dockOffset.value = defaultOffsetForEdge('top', monitor, dpr)
       }
-      await applyCanvasPosition()
+      await applyBounds(dockEdge.value, dockOffset.value, monitor, dpr)
+      persistDock()
     } catch (e) {
       console.error('[PonyClean] capsule init positioning failed:', e)
     }
@@ -619,7 +705,12 @@ export function useWindowMorph(scanning: Ref<boolean>) {
 
     try {
       unlistenIslandBlur = await listen('island-blur', () => {
-        if (!isDragging.value && !islandDragActive.value && controlCenterOpen.value && !controlCenterPinned.value) {
+        if (
+          !isDragging.value &&
+          !islandDragActive.value &&
+          controlCenterOpen.value &&
+          !controlCenterPinned.value
+        ) {
           lastBlurClosedAt = Date.now()
           closeControlCenter(false)
         }
@@ -633,13 +724,19 @@ export function useWindowMorph(scanning: Ref<boolean>) {
       unlistenIslandLeaveDone = await listen('island-leave-done', () => {
         void finalizeHideControlCenter()
       })
-      unlistenIslandDragStart = await listen<{ screenX: number }>('island-drag-start', (e) => {
-        void startIslandDrag(e.payload?.screenX ?? 0)
-      })
-      unlistenIslandDragMove = await listen<{ screenX: number }>('island-drag-move', (e) => {
-        if (!islandDragActive.value) return
-        handleDragMove(e.payload?.screenX ?? 0)
-      })
+      unlistenIslandDragStart = await listen<{ screenX: number; screenY?: number }>(
+        'island-drag-start',
+        (e) => {
+          void startIslandDrag(e.payload?.screenX ?? 0, e.payload?.screenY ?? 0)
+        },
+      )
+      unlistenIslandDragMove = await listen<{ screenX: number; screenY?: number }>(
+        'island-drag-move',
+        (e) => {
+          if (!islandDragActive.value) return
+          handleDragMove(e.payload?.screenX ?? 0, e.payload?.screenY ?? dragStartY)
+        },
+      )
       unlistenIslandDragEnd = await listen('island-drag-end', () => {
         if (!islandDragActive.value) return
         void endIslandDrag()
@@ -647,6 +744,11 @@ export function useWindowMorph(scanning: Ref<boolean>) {
       unlistenLiveAlert = await listen<LiveAlertPayload>('island-live-alert', (e) => {
         if (e.payload?.title) {
           triggerLiveAlert(e.payload)
+        }
+      })
+      unlistenSetDockEdge = await listen<{ edge?: DockEdge }>('set-capsule-dock-edge', (e) => {
+        if (isValidDockEdge(e.payload?.edge)) {
+          void setDockEdge(e.payload.edge)
         }
       })
     } catch {
@@ -670,13 +772,14 @@ export function useWindowMorph(scanning: Ref<boolean>) {
     unlistenIslandDragMove?.()
     unlistenIslandDragEnd?.()
     unlistenLiveAlert?.()
+    unlistenSetDockEdge?.()
 
     void invoke('set_capsule_dragging', { dragging: false }).catch(() => {})
     if (isDragging.value) {
       isDragging.value = false
       if (dragRafId !== null) cancelAnimationFrame(dragRafId)
       dragRafId = null
-      pendingDragX = null
+      pendingDragCenter = null
       if (onMoveRef) document.removeEventListener('mousemove', onMoveRef)
       if (onUpRef) document.removeEventListener('mouseup', onUpRef)
       onMoveRef = null
@@ -686,6 +789,7 @@ export function useWindowMorph(scanning: Ref<boolean>) {
 
   return {
     islandMode,
+    dockEdge,
     liveAlert,
     capsuleHovered,
     controlCenterOpen,
@@ -696,6 +800,7 @@ export function useWindowMorph(scanning: Ref<boolean>) {
     onCapsuleDragStart,
     onCapsuleClick,
     notifyActivity,
+    setDockEdge,
     resetToDefault,
     openControlCenter,
     closeControlCenter,

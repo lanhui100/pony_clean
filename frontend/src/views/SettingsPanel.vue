@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, onMounted, onUnmounted } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
+import { emitTo, listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { getVersion } from '@tauri-apps/api/app'
 import { relaunch } from '@tauri-apps/plugin-process'
 import {
@@ -48,6 +49,7 @@ import type {
   ProtocolKind,
   ProviderKind,
 } from '../types/ipc'
+import type { DockEdge } from '../lib/windowMorphConfig'
 
 const CATEGORY_OPTIONS = [
   { value: 'temp', label: '临时文件' },
@@ -338,6 +340,35 @@ async function handleOpenRedactedPreview() {
   }
 }
 
+/* ═══════════ 胶囊贴边位置 ═══════════ */
+const DOCK_EDGE_OPTIONS: { value: DockEdge; label: string }[] = [
+  { value: 'top', label: '顶边' },
+  { value: 'left', label: '左边' },
+  { value: 'right', label: '右边' },
+]
+const DOCK_STORAGE_KEY = 'ponyclean.dock'
+const dockEdge = ref<DockEdge>('top')
+let unlistenDockEdge: UnlistenFn | null = null
+
+function readSavedDockEdge(): DockEdge {
+  try {
+    const raw = localStorage.getItem(DOCK_STORAGE_KEY)
+    if (!raw) return 'top'
+    const obj = JSON.parse(raw)
+    if (obj?.edge === 'top' || obj?.edge === 'left' || obj?.edge === 'right') {
+      return obj.edge
+    }
+  } catch {
+    // 忽略解析异常
+  }
+  return 'top'
+}
+
+async function handleSelectDockEdge(edge: DockEdge) {
+  dockEdge.value = edge
+  await emitTo('capsule', 'set-capsule-dock-edge', { edge }).catch(() => {})
+}
+
 /* ═══════════ 基础应用配置 ═══════════ */
 const cpuPct = ref(80)
 const memPct = ref(85)
@@ -417,6 +448,12 @@ let ruleTimer: ReturnType<typeof setTimeout> | null = null
 
 onMounted(async () => {
   markUpdateSeen()
+  dockEdge.value = readSavedDockEdge()
+  unlistenDockEdge = await listen<{ edge?: DockEdge }>('capsule-dock-edge-changed', (e) => {
+    if (e.payload?.edge === 'top' || e.payload?.edge === 'left' || e.payload?.edge === 'right') {
+      dockEdge.value = e.payload.edge
+    }
+  }).catch(() => null)
   const aiInit = loadAiConfig().then(() => {
     syncAiFormFromActive()
   })
@@ -442,6 +479,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  unlistenDockEdge?.()
   if (savedTimer) clearTimeout(savedTimer)
   if (ruleTimer) clearTimeout(ruleTimer)
   if (updateTimer) clearTimeout(updateTimer)
@@ -551,6 +589,30 @@ function categoryLabel(value: string) {
               :class="autostart ? 'left-[16px]' : 'left-0.5'"
             />
           </button>
+        </div>
+
+        <!-- 悬浮胶囊贴边位置 -->
+        <div class="flex items-center justify-between gap-3">
+          <div>
+            <p class="text-xs text-foreground/90">悬浮胶囊贴边位置</p>
+            <p class="mt-0.5 text-[10px] text-muted-foreground/75">也可直接拖动胶囊到顶边、左边或右边自动吸附</p>
+          </div>
+          <div class="inline-flex shrink-0 rounded-xl bg-white/[0.06] p-0.5">
+            <button
+              v-for="opt in DOCK_EDGE_OPTIONS"
+              :key="opt.value"
+              type="button"
+              class="rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors"
+              :class="
+                dockEdge === opt.value
+                  ? 'bg-primary text-primary-foreground shadow-sm'
+                  : 'text-muted-foreground/80 hover:text-foreground'
+              "
+              @click="handleSelectDockEdge(opt.value)"
+            >
+              {{ opt.label }}
+            </button>
+          </div>
         </div>
 
         <!-- 提醒阈值 -->
