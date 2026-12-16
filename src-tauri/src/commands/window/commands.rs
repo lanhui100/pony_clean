@@ -1,10 +1,11 @@
 use super::*;
 
-/// 更新顶边灵动岛（`capsule`）逻辑内容命中矩形（CSS 逻辑 px）。
+/// 更新灵动岛（`capsule`）逻辑内容命中矩形（CSS 逻辑 px），支持顶边与左右侧边动态画布尺寸。
 ///
 /// 后端按当前窗口 DPI / 客户区尺寸转换为物理像素矩形，存入窗口属性供
 /// `WM_NCHITTEST` 与跨进程穿透监听使用：命中内容矩形切为交互态，其余透明画布
 /// 动态启用点击穿透（无 `SetWindowRgn`）。
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub fn set_capsule_hit_rect(
     app: AppHandle,
@@ -13,10 +14,29 @@ pub fn set_capsule_hit_rect(
     y: f64,
     w: f64,
     h: f64,
+    canvas_w: Option<f64>,
+    canvas_h: Option<f64>,
 ) -> Result<(), String> {
     if !x.is_finite() || !y.is_finite() || !w.is_finite() || !h.is_finite() || w < 0.0 || h < 0.0 {
         return Err(format!("invalid capsule hit rect: ({x}, {y}, {w}, {h})"));
     }
+
+    let (eff_canvas_w, eff_canvas_h) = match (canvas_w, canvas_h) {
+        (Some(cw), Some(ch)) => {
+            if !cw.is_finite() || !ch.is_finite() || cw <= 0.0 || ch <= 0.0 {
+                return Err(format!("invalid capsule canvas size: ({cw}, {ch})"));
+            }
+            if let Ok(mut guard) = state.canvas_size.lock() {
+                *guard = (cw, ch);
+            }
+            (cw, ch)
+        }
+        _ => state
+            .canvas_size
+            .lock()
+            .map(|g| *g)
+            .unwrap_or((CAPSULE_CANVAS_W as f64, CAPSULE_CANVAS_H as f64)),
+    };
 
     let rect = LogicalRect { x, y, w, h };
     if let Ok(mut guard) = state.hit_rect.lock() {
@@ -27,19 +47,90 @@ pub fn set_capsule_hit_rect(
     {
         let hwnd = get_hwnd(&app).ok_or("capsule window not found")?;
         unsafe {
-            apply_capsule_hit_rect(hwnd, rect)?;
+            apply_capsule_hit_rect(hwnd, rect, eff_canvas_w, eff_canvas_h)?;
         }
     }
 
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = &app;
+        let _ = (&app, eff_canvas_w, eff_canvas_h);
     }
 
     Ok(())
 }
 
-/// 同步顶边灵动岛（`capsule`）拖动状态。
+/// 原子更新 `capsule` 窗口的物理位置、物理尺寸、逻辑画布尺寸与逻辑命中矩形。
+///
+/// 在顶边 / 左边 / 右边之间切换停靠边时一次性调用，避免先 resize 再 move 导致的闪烁
+/// 以及新旧画布尺寸混用导致的点击穿透偏差。
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub fn set_capsule_bounds(
+    app: AppHandle,
+    state: tauri::State<'_, EdgeCursorState>,
+    x: i32,
+    y: i32,
+    phys_w: i32,
+    phys_h: i32,
+    canvas_w: f64,
+    canvas_h: f64,
+    hit_x: f64,
+    hit_y: f64,
+    hit_w: f64,
+    hit_h: f64,
+) -> Result<(), String> {
+    if phys_w <= 0 || phys_h <= 0 {
+        return Err(format!(
+            "invalid capsule physical size: ({phys_w}, {phys_h})"
+        ));
+    }
+    if !canvas_w.is_finite() || !canvas_h.is_finite() || canvas_w <= 0.0 || canvas_h <= 0.0 {
+        return Err(format!(
+            "invalid capsule canvas size: ({canvas_w}, {canvas_h})"
+        ));
+    }
+    if !hit_x.is_finite()
+        || !hit_y.is_finite()
+        || !hit_w.is_finite()
+        || !hit_h.is_finite()
+        || hit_w < 0.0
+        || hit_h < 0.0
+    {
+        return Err(format!(
+            "invalid capsule hit rect: ({hit_x}, {hit_y}, {hit_w}, {hit_h})"
+        ));
+    }
+
+    let rect = LogicalRect {
+        x: hit_x,
+        y: hit_y,
+        w: hit_w,
+        h: hit_h,
+    };
+    if let Ok(mut guard) = state.canvas_size.lock() {
+        *guard = (canvas_w, canvas_h);
+    }
+    if let Ok(mut guard) = state.hit_rect.lock() {
+        *guard = rect;
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let hwnd = get_hwnd(&app).ok_or("capsule window not found")?;
+        unsafe {
+            apply_capsule_bounds_win32(hwnd, x, y, phys_w, phys_h, canvas_w, canvas_h, rect)?;
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (&app, x, y);
+    }
+
+    Ok(())
+}
+
+/// 同步灵动岛（`capsule`）拖动状态。
 ///
 /// 拖动期间通知跨进程穿透监听线程强制保持交互态（`should_passthrough = false`），
 /// 防止高速拖移时鼠标短暂滑出命中区导致脱手。

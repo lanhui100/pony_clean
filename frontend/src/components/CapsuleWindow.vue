@@ -5,7 +5,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import CapsuleBar from '@/components/CapsuleBar.vue'
 import { useMonitor } from '@/composables/useMonitor'
 import { useWindowMorph } from '@/composables/useWindowMorph'
-import { hitRectForMode } from '@/lib/windowMorphConfig'
+import { hitRectForMode, isSideEdge } from '@/lib/windowMorphConfig'
 
 const isScanning = ref(false)
 const isTrimming = ref(false)
@@ -27,6 +27,7 @@ const {
 
 const {
   islandMode,
+  dockEdge,
   liveAlert,
   capsuleHovered,
   controlCenterOpen,
@@ -41,7 +42,17 @@ const {
   locateLiveAlert,
 } = useWindowMorph(isScanning)
 
-const currentRect = computed(() => hitRectForMode(islandMode.value))
+const currentRect = computed(() => hitRectForMode(islandMode.value, dockEdge.value))
+
+const pillRadiusClass = computed(() => {
+  if (
+    isSideEdge(dockEdge.value) &&
+    (islandMode.value === 'hover-actions' || islandMode.value === 'live-alert')
+  ) {
+    return 'rounded-[22px]'
+  }
+  return 'rounded-full'
+})
 
 const prefersReducedMotion =
   typeof window !== 'undefined' &&
@@ -112,10 +123,13 @@ onUnmounted(() => {
   <div class="capsule-canvas h-screen w-screen overflow-hidden select-none">
     <motion.div
       class="dynamic-island-pill"
-      :class="{
-        'alert-glow-critical': islandMode === 'live-alert' && liveAlert?.level === 'critical',
-        'alert-glow-warning': islandMode === 'live-alert' && liveAlert?.level !== 'critical',
-      }"
+      :class="[
+        pillRadiusClass,
+        {
+          'alert-glow-critical': islandMode === 'live-alert' && liveAlert?.level === 'critical',
+          'alert-glow-warning': islandMode === 'live-alert' && liveAlert?.level !== 'critical',
+        },
+      ]"
       :initial="islandAnimate"
       :animate="islandAnimate"
       :transition="islandTransition"
@@ -126,6 +140,7 @@ onUnmounted(() => {
     >
       <CapsuleBar
         :mode="islandMode"
+        :dock-edge="dockEdge"
         :cpu-percent="cpuPercent"
         :mem-percent="memPercent"
         :is-hovered="capsuleHovered"
@@ -156,9 +171,9 @@ onUnmounted(() => {
   position: absolute;
   left: 0;
   top: 0;
-  border-radius: 9999px;
   cursor: grab;
   will-change: transform, width, height;
+  transition: border-radius 220ms ease;
 }
 
 .dynamic-island-pill:active {

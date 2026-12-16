@@ -408,3 +408,60 @@ fn decide_clickthrough_handles_edge_and_degenerate_bounds() {
         6,
     ));
 }
+
+#[test]
+fn logical_rect_scales_for_side_canvas_across_dpi() {
+    // 侧边画布 360×140：左边 compact 命中矩形 (8, 18, 44, 104)
+    let left_compact = LogicalRect {
+        x: 8.0,
+        y: 18.0,
+        w: 44.0,
+        h: 104.0,
+    };
+
+    // 100% DPI: 360×140
+    let r100 = logical_rect_to_phys_with_canvas(left_compact, 360.0, 140.0, 360, 140).unwrap();
+    assert_eq!(
+        r100,
+        PhysicalRect {
+            x: 8,
+            y: 18,
+            w: 44,
+            h: 104,
+        }
+    );
+
+    // 150% DPI: 540×210
+    let r150 = logical_rect_to_phys_with_canvas(left_compact, 360.0, 140.0, 540, 210).unwrap();
+    assert_eq!(
+        r150,
+        PhysicalRect {
+            x: 12,
+            y: 27,
+            w: 66,
+            h: 156,
+        }
+    );
+
+    // 右边 hover-actions 命中矩形 (164, 18, 188, 104) @ 200% DPI: 720×280
+    let right_hover = LogicalRect {
+        x: 164.0,
+        y: 18.0,
+        w: 188.0,
+        h: 104.0,
+    };
+    let r200 = logical_rect_to_phys_with_canvas(right_hover, 360.0, 140.0, 720, 280).unwrap();
+    assert_eq!(
+        r200,
+        PhysicalRect {
+            x: 328,
+            y: 36,
+            w: 376,
+            h: 208,
+        }
+    );
+
+    // 非法画布尺寸返回 None
+    assert!(logical_rect_to_phys_with_canvas(left_compact, 0.0, 140.0, 360, 140).is_none());
+    assert!(logical_rect_to_phys_with_canvas(left_compact, f64::NAN, 140.0, 360, 140).is_none());
+}

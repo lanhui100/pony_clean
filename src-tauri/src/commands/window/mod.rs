@@ -118,9 +118,14 @@ const MONITOR_DEFAULTTONEAREST: u32 = 2;
 pub const CONTROL_CENTER_W: i32 = 460;
 #[allow(dead_code)]
 pub const CONTROL_CENTER_H: i32 = 560;
-/// 顶边灵动岛透明画布（`capsule`）逻辑尺寸（含四周 CSS 投影边距）
+/// 顶边灵动岛透明画布（`capsule`）默认逻辑尺寸（含四周 CSS 投影边距）
 pub const CAPSULE_CANVAS_W: i32 = 420;
 pub const CAPSULE_CANVAS_H: i32 = 72;
+/// 左右侧边灵动岛透明画布（`capsule`）逻辑尺寸（含四周 CSS 投影边距）
+#[allow(dead_code)]
+pub const CAPSULE_SIDE_CANVAS_W: i32 = 360;
+#[allow(dead_code)]
+pub const CAPSULE_SIDE_CANVAS_H: i32 = 140;
 
 /// 逻辑坐标系内容矩形（CSS px，相对 `capsule` 画布左上角）
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -146,7 +151,7 @@ pub struct PhysicalRect {
     pub h: i32,
 }
 
-/// 默认灵动岛命中矩形：对应 `compact` 常驻态（184×34），在 420×72 画布中水平居中、顶边距 8px。
+/// 默认灵动岛命中矩形：对应顶边 `compact` 常驻态（184×34），在 420×72 画布中水平居中、顶边距 8px。
 pub const DEFAULT_CAPSULE_HIT_RECT: LogicalRect = LogicalRect {
     x: 118.0,
     y: 8.0,
@@ -172,6 +177,10 @@ const HIT_RECT_W_PROP: &str = "PonyCleanHitW\0";
 const HIT_RECT_H_PROP: &str = "PonyCleanHitH\0";
 #[cfg(target_os = "windows")]
 const HIT_RECT_READY_PROP: &str = "PonyCleanHitReady\0";
+#[cfg(target_os = "windows")]
+const CANVAS_LOGICAL_W_PROP: &str = "PonyCleanCanvasW\0";
+#[cfg(target_os = "windows")]
+const CANVAS_LOGICAL_H_PROP: &str = "PonyCleanCanvasH\0";
 
 mod commands;
 pub mod dwm;

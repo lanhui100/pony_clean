@@ -9,19 +9,27 @@ pub(super) fn lparam_screen_point(lparam: isize) -> POINT {
     }
 }
 
-/// 将 `capsule` 透明画布内的逻辑内容矩形（CSS px）按当前客户区物理尺寸转换为物理像素矩形，
-/// 并钳制在客户区边界内，供 `WM_NCHITTEST` 与跨进程穿透监听进行精确命中判定。
+/// 将 `capsule` 透明画布内的逻辑内容矩形（CSS px）按指定逻辑画布尺寸与当前客户区物理尺寸
+/// 转换为物理像素矩形，并钳制在客户区边界内，供 `WM_NCHITTEST` 与跨进程穿透监听进行精确命中判定。
 #[cfg(any(target_os = "windows", test))]
-pub(super) fn logical_rect_to_phys(
+pub(super) fn logical_rect_to_phys_with_canvas(
     rect: LogicalRect,
+    canvas_w: f64,
+    canvas_h: f64,
     client_w: i32,
     client_h: i32,
 ) -> Option<PhysicalRect> {
-    if client_w <= 0 || client_h <= 0 {
+    if client_w <= 0
+        || client_h <= 0
+        || !canvas_w.is_finite()
+        || !canvas_h.is_finite()
+        || canvas_w <= 0.0
+        || canvas_h <= 0.0
+    {
         return None;
     }
-    let dpr_x = client_w as f64 / CAPSULE_CANVAS_W as f64;
-    let dpr_y = client_h as f64 / CAPSULE_CANVAS_H as f64;
+    let dpr_x = client_w as f64 / canvas_w;
+    let dpr_y = client_h as f64 / canvas_h;
     let raw_x = (rect.x * dpr_x).round() as i32;
     let raw_y = (rect.y * dpr_y).round() as i32;
     let raw_w = (rect.w.max(0.0) * dpr_x).round() as i32;
@@ -33,6 +41,23 @@ pub(super) fn logical_rect_to_phys(
     let h = raw_h.clamp(0, client_h - y);
 
     Some(PhysicalRect { x, y, w, h })
+}
+
+/// 按默认顶边画布尺寸（420×72）转换逻辑内容矩形。
+#[cfg(any(target_os = "windows", test))]
+#[allow(dead_code)]
+pub(super) fn logical_rect_to_phys(
+    rect: LogicalRect,
+    client_w: i32,
+    client_h: i32,
+) -> Option<PhysicalRect> {
+    logical_rect_to_phys_with_canvas(
+        rect,
+        CAPSULE_CANVAS_W as f64,
+        CAPSULE_CANVAS_H as f64,
+        client_w,
+        client_h,
+    )
 }
 
 /// 判断客户区物理坐标点是否命中内容矩形。
@@ -88,9 +113,10 @@ pub(super) fn decide_clickthrough(
     }
 }
 
-/// 顶边灵动岛窗口状态（保存前端上报的最新逻辑内容命中矩形与拖动锁定状态）。
+/// 灵动岛窗口状态（保存前端上报的最新逻辑内容命中矩形、逻辑画布尺寸与拖动锁定状态）。
 pub struct EdgeCursorState {
     pub hit_rect: Mutex<LogicalRect>,
+    pub canvas_size: Mutex<(f64, f64)>,
     pub dragging: Arc<AtomicBool>,
 }
 
@@ -98,6 +124,7 @@ impl EdgeCursorState {
     pub fn new() -> Self {
         Self {
             hit_rect: Mutex::new(DEFAULT_CAPSULE_HIT_RECT),
+            canvas_size: Mutex::new((CAPSULE_CANVAS_W as f64, CAPSULE_CANVAS_H as f64)),
             dragging: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -120,6 +147,31 @@ pub fn get_hwnd_for_label(app: &AppHandle, label: &str) -> Option<isize> {
     match window.window_handle().ok()?.as_raw() {
         RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
         _ => None,
+    }
+}
+
+/// 将当前逻辑画布宽高写入 `capsule` 窗口属性，供跨进程穿透监听线程无锁换算 DPI。
+#[cfg(target_os = "windows")]
+pub(super) unsafe fn store_capsule_canvas_size_prop(hwnd: isize, canvas_w: f64, canvas_h: f64) {
+    let prop_w: Vec<u16> = CANVAS_LOGICAL_W_PROP.encode_utf16().collect();
+    let prop_h: Vec<u16> = CANVAS_LOGICAL_H_PROP.encode_utf16().collect();
+    unsafe {
+        SetPropW(hwnd, prop_w.as_ptr(), canvas_w.round().max(1.0) as isize);
+        SetPropW(hwnd, prop_h.as_ptr(), canvas_h.round().max(1.0) as isize);
+    }
+}
+
+/// 读取 `capsule` 窗口当前逻辑画布宽高；若未设置则返回默认顶边画布尺寸（420×72）。
+#[cfg(target_os = "windows")]
+unsafe fn read_capsule_canvas_size_prop(hwnd: isize) -> (f64, f64) {
+    let prop_w: Vec<u16> = CANVAS_LOGICAL_W_PROP.encode_utf16().collect();
+    let prop_h: Vec<u16> = CANVAS_LOGICAL_H_PROP.encode_utf16().collect();
+    let w = unsafe { GetPropW(hwnd, prop_w.as_ptr()) } as i32;
+    let h = unsafe { GetPropW(hwnd, prop_h.as_ptr()) } as i32;
+    if w > 0 && h > 0 {
+        (w as f64, h as f64)
+    } else {
+        (CAPSULE_CANVAS_W as f64, CAPSULE_CANVAS_H as f64)
     }
 }
 
@@ -166,18 +218,23 @@ unsafe fn read_capsule_hit_rect_phys(hwnd: isize) -> Option<PhysicalRect> {
     if unsafe { GetClientRect(hwnd, &mut cr) } == 0 {
         return None;
     }
-    logical_rect_to_phys(
+    let (canvas_w, canvas_h) = unsafe { read_capsule_canvas_size_prop(hwnd) };
+    logical_rect_to_phys_with_canvas(
         DEFAULT_CAPSULE_HIT_RECT,
+        canvas_w,
+        canvas_h,
         cr.right - cr.left,
         cr.bottom - cr.top,
     )
 }
 
-/// 按当前 `capsule` 客户区物理尺寸应用逻辑内容命中矩形。
+/// 按当前 `capsule` 客户区物理尺寸与逻辑画布尺寸应用逻辑内容命中矩形。
 #[cfg(target_os = "windows")]
 pub(super) unsafe fn apply_capsule_hit_rect(
     hwnd: isize,
     logical: LogicalRect,
+    canvas_w: f64,
+    canvas_h: f64,
 ) -> Result<(), String> {
     let mut cr = RECT {
         left: 0,
@@ -188,9 +245,43 @@ pub(super) unsafe fn apply_capsule_hit_rect(
     if unsafe { GetClientRect(hwnd, &mut cr) } == 0 {
         return Err("GetClientRect failed for capsule".into());
     }
-    let phys = logical_rect_to_phys(logical, cr.right - cr.left, cr.bottom - cr.top)
-        .ok_or("capsule client rect is empty")?;
+    let phys = logical_rect_to_phys_with_canvas(
+        logical,
+        canvas_w,
+        canvas_h,
+        cr.right - cr.left,
+        cr.bottom - cr.top,
+    )
+    .ok_or("capsule client rect is empty")?;
     unsafe {
+        store_capsule_canvas_size_prop(hwnd, canvas_w, canvas_h);
+        store_capsule_hit_rect_phys(hwnd, phys);
+    }
+    Ok(())
+}
+
+/// 原子设置 `capsule` 窗口的物理位置与尺寸，并同步更新逻辑画布尺寸与物理命中矩形（零闪烁、零竞态）。
+#[cfg(target_os = "windows")]
+#[allow(clippy::too_many_arguments)]
+pub(super) unsafe fn apply_capsule_bounds_win32(
+    hwnd: isize,
+    x: i32,
+    y: i32,
+    phys_w: i32,
+    phys_h: i32,
+    canvas_w: f64,
+    canvas_h: f64,
+    logical_hit: LogicalRect,
+) -> Result<(), String> {
+    const SWP_NOZORDER: u32 = 0x0004;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    if unsafe { SetWindowPos(hwnd, 0, x, y, phys_w, phys_h, SWP_NOZORDER | SWP_NOACTIVATE) } == 0 {
+        return Err("SetWindowPos failed for capsule".into());
+    }
+    let phys = logical_rect_to_phys_with_canvas(logical_hit, canvas_w, canvas_h, phys_w, phys_h)
+        .ok_or("capsule bounds are empty")?;
+    unsafe {
+        store_capsule_canvas_size_prop(hwnd, canvas_w, canvas_h);
         store_capsule_hit_rect_phys(hwnd, phys);
     }
     Ok(())
@@ -252,9 +343,10 @@ fn spawn_capsule_clickthrough_watcher(app: &AppHandle, hwnd: isize) {
                     right: 0,
                     bottom: 0,
                 };
+                let (canvas_w, _) = unsafe { read_capsule_canvas_size_prop(hwnd) };
                 let exit_margin_px =
                     if unsafe { GetClientRect(hwnd, &mut cr) } != 0 && (cr.right - cr.left) > 0 {
-                        let dpr = (cr.right - cr.left) as f64 / CAPSULE_CANVAS_W as f64;
+                        let dpr = (cr.right - cr.left) as f64 / canvas_w;
                         (EXIT_MARGIN_LOGICAL_PX * dpr).round().max(1.0) as i32
                     } else {
                         EXIT_MARGIN_LOGICAL_PX as i32
@@ -355,7 +447,7 @@ pub fn install_hit_test_subclass(app: &AppHandle) -> Result<(), String> {
     const GWL_EXSTYLE: i32 = -20;
     const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
 
-    // 1. 顶边灵动岛（capsule）：纯透明 420×72 画布，零 SetWindowRgn、零原生阴影、动态跨进程点击穿透
+    // 1. 灵动岛（capsule）：纯透明动态画布（顶边 420×72 / 侧边 360×140），零 SetWindowRgn、零原生阴影、动态跨进程点击穿透
     if let Some(window) = app.get_webview_window("capsule") {
         let _ = window.set_decorations(false);
         let _ = window.set_effects(None);
@@ -376,7 +468,12 @@ pub fn install_hit_test_subclass(app: &AppHandle) -> Result<(), String> {
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style | WS_EX_TOOLWINDOW);
             }
 
-            let _ = apply_capsule_hit_rect(hwnd, DEFAULT_CAPSULE_HIT_RECT);
+            let _ = apply_capsule_hit_rect(
+                hwnd,
+                DEFAULT_CAPSULE_HIT_RECT,
+                CAPSULE_CANVAS_W as f64,
+                CAPSULE_CANVAS_H as f64,
+            );
             eprintln!("[PonyClean] Prepared dynamic island canvas: capsule");
         }
         spawn_capsule_clickthrough_watcher(app, hwnd);

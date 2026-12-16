@@ -12,11 +12,13 @@ import SettingsPanel from '@/views/SettingsPanel.vue'
 import { initUpdater, disposeUpdater } from '@/composables/useUpdater'
 import { useDebloat } from '@/composables/useDebloat'
 import { useAi } from '@/composables/useAi'
+import type { DockEdge } from '@/lib/windowMorphConfig'
 
 const activeTab = ref('ai')
 const searchQuery = ref('')
 const visible = ref(false)
 const pinned = ref(false)
+const dockEdge = ref<DockEdge>('top')
 const islandWindow = getCurrentWindow()
 
 const { driftCount } = useDebloat()
@@ -25,15 +27,27 @@ const { loadConfig: loadAiConfig } = useAi()
 let unlistenEnter: UnlistenFn | null = null
 let unlistenLeave: UnlistenFn | null = null
 let unlistenFocusChanged: UnlistenFn | null = null
+let unlistenDockEdge: UnlistenFn | null = null
 let enteredAtMs = 0
 
-const islandInitial = computed(() => ({ y: -18, opacity: 0, scale: 0.97 }))
+const islandInitial = computed(() => {
+  if (dockEdge.value === 'left') return { x: -18, y: 0, opacity: 0, scale: 0.97 }
+  if (dockEdge.value === 'right') return { x: 18, y: 0, opacity: 0, scale: 0.97 }
+  return { x: 0, y: -18, opacity: 0, scale: 0.97 }
+})
 
-const islandAnimate = computed(() =>
-  visible.value
-    ? { y: 0, opacity: 1, scale: 1 }
-    : { y: -12, opacity: 0, scale: 0.97 },
-)
+const islandAnimate = computed(() => {
+  if (visible.value) return { x: 0, y: 0, opacity: 1, scale: 1 }
+  if (dockEdge.value === 'left') return { x: -12, y: 0, opacity: 0, scale: 0.97 }
+  if (dockEdge.value === 'right') return { x: 12, y: 0, opacity: 0, scale: 0.97 }
+  return { x: 0, y: -12, opacity: 0, scale: 0.97 }
+})
+
+const shellOriginClass = computed(() => {
+  if (dockEdge.value === 'left') return 'origin-left'
+  if (dockEdge.value === 'right') return 'origin-right'
+  return 'origin-top'
+})
 
 const prefersReducedMotion =
   typeof window !== 'undefined' &&
@@ -71,7 +85,6 @@ function handleOpenSettingsFromAi() {
 
 function handleBlurCollapse() {
   if (!visible.value || pinned.value || islandDragGrabbing.value) return
-  // 展开瞬间 160ms 内忽略窗口切换导致的失焦抖动
   if (Date.now() - enteredAtMs < 160) return
   emitTo('capsule', 'island-blur').catch(() => {})
 }
@@ -96,9 +109,13 @@ function onIslandDragStart(e: MouseEvent) {
   const t = e.target as HTMLElement | null
   if (!t || t.closest(DRAG_IGNORE)) return
   islandDragGrabbing.value = true
-  emitTo('capsule', 'island-drag-start', { screenX: e.screenX }).catch(() => {})
+  emitTo('capsule', 'island-drag-start', { screenX: e.screenX, screenY: e.screenY }).catch(
+    () => {},
+  )
   const onMove = (ev: MouseEvent) => {
-    emitTo('capsule', 'island-drag-move', { screenX: ev.screenX }).catch(() => {})
+    emitTo('capsule', 'island-drag-move', { screenX: ev.screenX, screenY: ev.screenY }).catch(
+      () => {},
+    )
   }
   const onUp = () => {
     islandDragGrabbing.value = false
@@ -113,19 +130,35 @@ function onIslandDragStart(e: MouseEvent) {
 onMounted(async () => {
   await islandWindow.setDecorations(false).catch(() => {})
 
-  unlistenEnter = await listen<{ targetTab?: string; pinned?: boolean }>('island-enter', (e) => {
-    if (e.payload?.targetTab) {
-      activeTab.value = e.payload.targetTab === 'optimize' ? 'startup' : e.payload.targetTab
-    }
-    if (typeof e.payload?.pinned === 'boolean') {
-      pinned.value = e.payload.pinned
-    }
-    enteredAtMs = Date.now()
-    visible.value = true
-  })
+  unlistenEnter = await listen<{ targetTab?: string; pinned?: boolean; dockEdge?: DockEdge }>(
+    'island-enter',
+    (e) => {
+      if (e.payload?.targetTab) {
+        activeTab.value = e.payload.targetTab === 'optimize' ? 'startup' : e.payload.targetTab
+      }
+      if (typeof e.payload?.pinned === 'boolean') {
+        pinned.value = e.payload.pinned
+      }
+      if (
+        e.payload?.dockEdge === 'top' ||
+        e.payload?.dockEdge === 'left' ||
+        e.payload?.dockEdge === 'right'
+      ) {
+        dockEdge.value = e.payload.dockEdge
+      }
+      enteredAtMs = Date.now()
+      visible.value = true
+    },
+  )
 
   unlistenLeave = await listen('island-leave', () => {
     visible.value = false
+  })
+
+  unlistenDockEdge = await listen<{ edge?: DockEdge }>('capsule-dock-edge-changed', (e) => {
+    if (e.payload?.edge === 'top' || e.payload?.edge === 'left' || e.payload?.edge === 'right') {
+      dockEdge.value = e.payload.edge
+    }
   })
 
   unlistenFocusChanged = await islandWindow
@@ -147,6 +180,7 @@ onMounted(async () => {
 onUnmounted(() => {
   unlistenEnter?.()
   unlistenLeave?.()
+  unlistenDockEdge?.()
   unlistenFocusChanged?.()
   window.removeEventListener('blur', handleBlurCollapse)
   window.removeEventListener('keydown', onKeyDown)
@@ -162,6 +196,7 @@ onUnmounted(() => {
   >
     <motion.div
       class="island-shell"
+      :class="shellOriginClass"
       :initial="islandInitial"
       :animate="islandAnimate"
       :transition="islandTransition"
@@ -205,9 +240,6 @@ onUnmounted(() => {
   position: relative;
 }
 
-/* ─── Win11 Fluent 2 控制中心壳层（460×560，全铺 border-radius: 0） ───
-   圆角完全交由 Win11 原生 DWMWCP_ROUND（8px）抗锯齿裁剪，彻底消除 8px 与 12px 之间的四角白边；
-   搭配原生深色 Acrylic 磨砂与柔和暖香槟环境光呈现通透高级的深色毛玻璃。 */
 .island-shell {
   position: absolute;
   inset: 0;
@@ -215,7 +247,6 @@ onUnmounted(() => {
   pointer-events: auto;
   isolation: isolate;
   will-change: transform, opacity;
-  transform-origin: top center;
   border-radius: 0;
   overflow: hidden;
   background:
@@ -253,7 +284,6 @@ onUnmounted(() => {
   background: rgba(196, 152, 102, 0.08);
 }
 
-/* 通透深色毛玻璃层：无硬边框、无 CSS 圆角，保留极弱自然顶部高光 */
 .island-card {
   position: absolute;
   inset: 0;
