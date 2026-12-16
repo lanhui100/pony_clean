@@ -262,6 +262,7 @@ pub(super) unsafe fn apply_capsule_hit_rect(
 
 /// 原子设置 `capsule` 窗口的物理位置与尺寸，并同步更新逻辑画布尺寸与物理命中矩形（零闪烁、零竞态）。
 #[cfg(target_os = "windows")]
+#[allow(clippy::too_many_arguments)]
 pub(super) unsafe fn apply_capsule_bounds_win32(
     hwnd: isize,
     x: i32,

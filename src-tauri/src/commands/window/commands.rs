@@ -5,6 +5,7 @@ use super::*;
 /// 后端按当前窗口 DPI / 客户区尺寸转换为物理像素矩形，存入窗口属性供
 /// `WM_NCHITTEST` 与跨进程穿透监听使用：命中内容矩形切为交互态，其余透明画布
 /// 动态启用点击穿透（无 `SetWindowRgn`）。
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub fn set_capsule_hit_rect(
     app: AppHandle,
