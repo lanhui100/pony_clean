@@ -274,18 +274,7 @@ pub(super) unsafe fn apply_capsule_bounds_win32(
 ) -> Result<(), String> {
     const SWP_NOZORDER: u32 = 0x0004;
     const SWP_NOACTIVATE: u32 = 0x0010;
-    if unsafe {
-        SetWindowPos(
-            hwnd,
-            0,
-            x,
-            y,
-            phys_w,
-            phys_h,
-            SWP_NOZORDER | SWP_NOACTIVATE,
-        )
-    } == 0
-    {
+    if unsafe { SetWindowPos(hwnd, 0, x, y, phys_w, phys_h, SWP_NOZORDER | SWP_NOACTIVATE) } == 0 {
         return Err("SetWindowPos failed for capsule".into());
     }
     let phys = logical_rect_to_phys_with_canvas(logical_hit, canvas_w, canvas_h, phys_w, phys_h)

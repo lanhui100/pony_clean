@@ -79,10 +79,14 @@ pub fn set_capsule_bounds(
     hit_h: f64,
 ) -> Result<(), String> {
     if phys_w <= 0 || phys_h <= 0 {
-        return Err(format!("invalid capsule physical size: ({phys_w}, {phys_h})"));
+        return Err(format!(
+            "invalid capsule physical size: ({phys_w}, {phys_h})"
+        ));
     }
     if !canvas_w.is_finite() || !canvas_h.is_finite() || canvas_w <= 0.0 || canvas_h <= 0.0 {
-        return Err(format!("invalid capsule canvas size: ({canvas_w}, {canvas_h})"));
+        return Err(format!(
+            "invalid capsule canvas size: ({canvas_w}, {canvas_h})"
+        ));
     }
     if !hit_x.is_finite()
         || !hit_y.is_finite()
