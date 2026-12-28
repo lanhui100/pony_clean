@@ -435,6 +435,19 @@ async function handleInstallUpdate() {
   }
 }
 
+// 自动内存守护配置
+const GUARD_COOLDOWN_OPTIONS = [
+  { value: 60, label: '1 分钟' },
+  { value: 180, label: '3 分钟' },
+  { value: 300, label: '5 分钟' },
+  { value: 600, label: '10 分钟' },
+]
+const memoryGuardEnabled = ref(true)
+const memoryGuardThreshold = ref(85)
+const memoryGuardCooldown = ref(180)
+const memoryGuardExcludeFg = ref(true)
+const memoryGuardWhitelistText = ref('')
+
 // 自定义清理规则
 const customTargets = ref<CustomTarget[]>([])
 const customSectionOpen = ref(false)
@@ -471,6 +484,13 @@ onMounted(async () => {
     customTargets.value = cfg.custom_targets ?? []
     minBytesMb.value = cfg.disk_scan?.min_bytes_mb ?? 100
     dirDepth.value = cfg.disk_scan?.dir_depth ?? 3
+    if (cfg.memory_guard) {
+      memoryGuardEnabled.value = cfg.memory_guard.enabled ?? true
+      memoryGuardThreshold.value = cfg.memory_guard.threshold_pct ?? 85
+      memoryGuardCooldown.value = cfg.memory_guard.cooldown_secs ?? 180
+      memoryGuardExcludeFg.value = cfg.memory_guard.exclude_foreground ?? true
+      memoryGuardWhitelistText.value = (cfg.memory_guard.whitelist ?? []).join(', ')
+    }
   } catch {
     // 使用默认值
   }
@@ -530,6 +550,17 @@ async function handleSave() {
     cfg.auto_update = autoUpdateEnabled.value
     cfg.custom_targets = customTargets.value
     cfg.disk_scan = { min_bytes_mb: minBytesMb.value, dir_depth: dirDepth.value }
+    cfg.memory_guard = {
+      enabled: memoryGuardEnabled.value,
+      threshold_pct: memoryGuardThreshold.value,
+      cooldown_secs: memoryGuardCooldown.value,
+      exclude_foreground: memoryGuardExcludeFg.value,
+      min_process_mb: cfg.memory_guard?.min_process_mb ?? 50,
+      whitelist: memoryGuardWhitelistText.value
+        .split(/[,，\n]/)
+        .map((s) => s.trim())
+        .filter(Boolean),
+    }
     await invoke('set_config', { config: cfg })
     setAlertThresholds(cpuPct.value, memPct.value)
 
@@ -646,6 +677,89 @@ function categoryLabel(value: string) {
               class="slider-capsule mt-2 w-full"
             />
           </div>
+        </div>
+
+        <!-- 自动内存守护（防 90%+ 高压卡顿） -->
+        <div class="space-y-3 rounded-xl bg-white/[0.03] p-2.5">
+          <div class="flex items-center justify-between gap-3">
+            <div>
+              <p class="text-xs font-medium text-foreground/90">自动内存守护</p>
+              <p class="mt-0.5 text-[10px] text-muted-foreground/75">
+                内存持续偏高时自动安全释放后台闲置工作集，防止 90%+ 卡顿
+              </p>
+            </div>
+            <button
+              type="button"
+              class="relative h-4.5 w-8 shrink-0 rounded-full transition-colors"
+              :class="memoryGuardEnabled ? 'bg-success/85' : 'bg-white/15'"
+              role="switch"
+              :aria-checked="memoryGuardEnabled"
+              @click="memoryGuardEnabled = !memoryGuardEnabled"
+            >
+              <span
+                class="absolute top-0.5 h-3.5 w-3.5 rounded-full bg-white shadow transition-all"
+                :class="memoryGuardEnabled ? 'left-[16px]' : 'left-0.5'"
+              />
+            </button>
+          </div>
+
+          <template v-if="memoryGuardEnabled">
+            <div>
+              <div class="flex items-baseline justify-between">
+                <span class="text-[11px] text-foreground/90">自动释放触发阈值</span>
+                <span class="text-[11px] font-medium tabular-nums text-primary">{{ memoryGuardThreshold }}%</span>
+              </div>
+              <input
+                v-model.number="memoryGuardThreshold"
+                type="range"
+                min="70"
+                max="95"
+                step="5"
+                class="slider-capsule mt-2 w-full"
+              />
+            </div>
+
+            <div class="flex items-center justify-between gap-3">
+              <div>
+                <p class="text-[11px] text-foreground/90">保护前台活动窗口</p>
+                <p class="mt-0.5 text-[10px] text-muted-foreground/70">跳过当前正在使用的软件，避免画面或输入抖动</p>
+              </div>
+              <button
+                type="button"
+                class="relative h-4.5 w-8 shrink-0 rounded-full transition-colors"
+                :class="memoryGuardExcludeFg ? 'bg-success/85' : 'bg-white/15'"
+                role="switch"
+                :aria-checked="memoryGuardExcludeFg"
+                @click="memoryGuardExcludeFg = !memoryGuardExcludeFg"
+              >
+                <span
+                  class="absolute top-0.5 h-3.5 w-3.5 rounded-full bg-white shadow transition-all"
+                  :class="memoryGuardExcludeFg ? 'left-[16px]' : 'left-0.5'"
+                />
+              </button>
+            </div>
+
+            <div class="space-y-1">
+              <p class="text-[11px] text-foreground/90">最小冷却间隔</p>
+              <div class="rounded-xl bg-white/[0.05] p-0.5">
+                <OptionPicker
+                  :model-value="memoryGuardCooldown"
+                  :options="GUARD_COOLDOWN_OPTIONS"
+                  @update:model-value="(val) => (memoryGuardCooldown = Number(val))"
+                />
+              </div>
+            </div>
+
+            <div class="space-y-1">
+              <p class="text-[11px] text-foreground/90">跳过整理的程序白名单（逗号分隔）</p>
+              <input
+                v-model="memoryGuardWhitelistText"
+                type="text"
+                placeholder="例如：obs64.exe, photoshop.exe"
+                class="w-full rounded-lg bg-white/[0.06] px-2.5 py-1.5 text-[11px] text-foreground placeholder:text-muted-foreground/50 focus:outline-none focus:ring-1 focus:ring-primary/60"
+              />
+            </div>
+          </template>
         </div>
 
         <!-- 空间扫描范围 -->

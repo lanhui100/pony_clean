@@ -62,14 +62,14 @@ fn test_resolve_targets_excludes_forbidden() {
     );
 }
 
-/// 测试 get_clean_targets 返回 54 个目标（移除大文件分类后，TASK-028 再移除 recycle_bin）
+/// 测试 get_clean_targets 返回 60 个目标（含 GPU 着色器缓存、Minidump、uv 缓存）
 #[test]
 fn test_get_clean_targets_count() {
     let targets = cleaner::get_clean_targets();
     assert_eq!(
         targets.len(),
-        54,
-        "should have 54 targets (55 minus recycle_bin, TASK-028)"
+        60,
+        "should have 60 targets (54 baseline + 6 shader/minidump/uv targets)"
     );
     assert!(!targets.iter().any(|t| t.id == "recycle_bin"));
 }

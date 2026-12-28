@@ -78,3 +78,98 @@ pub async fn trim_memory(
         .await
         .map_err(|_| "Trim response dropped".to_string())?
 }
+
+/// 定向整理单个进程的工作集
+#[tauri::command]
+pub async fn trim_process(
+    pid: u32,
+    state: State<'_, MonitorState>,
+) -> Result<pony_core::memory::TrimResult, String> {
+    let cmd_tx = state.cmd_tx.as_ref().ok_or("Monitor not initialized")?;
+    let (resp_tx, resp_rx) = tokio::sync::oneshot::channel();
+    cmd_tx
+        .send(monitor::MonitorCommand::TrimProcess { pid, resp: resp_tx })
+        .map_err(|_| "Monitor channel disconnected".to_string())?;
+    resp_rx
+        .await
+        .map_err(|_| "TrimProcess response dropped".to_string())?
+}
+
+/// 定向整理同名应用组（如全部 chrome.exe / Code.exe 子进程）的工作集
+#[tauri::command]
+pub async fn trim_processes_by_name(
+    name: String,
+    state: State<'_, MonitorState>,
+) -> Result<pony_core::memory::TrimResult, String> {
+    let cmd_tx = state.cmd_tx.as_ref().ok_or("Monitor not initialized")?;
+    let (resp_tx, resp_rx) = tokio::sync::oneshot::channel();
+    cmd_tx
+        .send(monitor::MonitorCommand::TrimByName {
+            name,
+            resp: resp_tx,
+        })
+        .map_err(|_| "Monitor channel disconnected".to_string())?;
+    resp_rx
+        .await
+        .map_err(|_| "TrimByName response dropped".to_string())?
+}
+
+/// 为指定进程开启/关闭 Windows 能效模式（EcoQoS）
+#[tauri::command]
+pub async fn set_process_efficiency_mode(
+    pid: u32,
+    name: String,
+    enabled: bool,
+    state: State<'_, MonitorState>,
+) -> Result<pony_core::process_ctrl::EcoQosResult, String> {
+    let cmd_tx = state.cmd_tx.as_ref().ok_or("Monitor not initialized")?;
+    let (resp_tx, resp_rx) = tokio::sync::oneshot::channel();
+    cmd_tx
+        .send(monitor::MonitorCommand::SetEfficiencyMode {
+            pid,
+            name,
+            enabled,
+            resp: resp_tx,
+        })
+        .map_err(|_| "Monitor channel disconnected".to_string())?;
+    resp_rx
+        .await
+        .map_err(|_| "SetEfficiencyMode response dropped".to_string())?
+}
+
+/// 调整指定进程的 CPU 调度优先级
+#[tauri::command]
+pub async fn set_process_priority(
+    pid: u32,
+    name: String,
+    priority: pony_core::process_ctrl::ProcessPriority,
+    state: State<'_, MonitorState>,
+) -> Result<String, String> {
+    let cmd_tx = state.cmd_tx.as_ref().ok_or("Monitor not initialized")?;
+    let (resp_tx, resp_rx) = tokio::sync::oneshot::channel();
+    cmd_tx
+        .send(monitor::MonitorCommand::SetProcessPriority {
+            pid,
+            name,
+            priority,
+            resp: resp_tx,
+        })
+        .map_err(|_| "Monitor channel disconnected".to_string())?;
+    resp_rx
+        .await
+        .map_err(|_| "SetProcessPriority response dropped".to_string())?
+}
+
+/// 查询当前活动的 Windows 电源计划
+#[tauri::command]
+pub fn get_power_plan() -> pony_core::process_ctrl::PowerPlanInfo {
+    pony_core::process_ctrl::get_active_power_plan()
+}
+
+/// 切换 Windows 电源计划
+#[tauri::command]
+pub fn set_power_plan(
+    kind: pony_core::process_ctrl::PowerPlanKind,
+) -> Result<pony_core::process_ctrl::PowerPlanInfo, String> {
+    pony_core::process_ctrl::set_power_plan(kind)
+}

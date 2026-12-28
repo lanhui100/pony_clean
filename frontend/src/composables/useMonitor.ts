@@ -8,7 +8,15 @@ import {
 
 import type {
   AppConfig,
+  AutoTrimStats,
+  CpuDetail,
+  DiskVolumeInfo,
+  EcoQosResult,
+  MemoryBreakdown,
   NetQuality,
+  PowerPlanInfo,
+  PowerPlanKind,
+  ProcessPriority,
   Snapshot as BaseSnapshot,
   SystemSummary as BaseSystemSummary,
   ProcessInfo as BaseProcessInfo,
@@ -24,6 +32,11 @@ export interface SystemSummary extends BaseSystemSummary {
   mem_history?: number[]
   gpu_history?: number[]
   disk_io_history?: number[]
+  memory_breakdown?: MemoryBreakdown
+  cpu_detail?: CpuDetail
+  disk_volumes?: DiskVolumeInfo[]
+  auto_trim?: AutoTrimStats
+  power_plan?: PowerPlanInfo
 }
 
 /** SPEC-039 扩展进程快照类型（新增进程级磁盘读写速率 B/s） */
@@ -37,7 +50,18 @@ export interface Snapshot extends Omit<BaseSnapshot, 'summary' | 'processes'> {
   processes: ProcessInfo[]
 }
 
-export type { NetQuality, TrimResult }
+export type {
+  AutoTrimStats,
+  CpuDetail,
+  DiskVolumeInfo,
+  EcoQosResult,
+  MemoryBreakdown,
+  NetQuality,
+  PowerPlanInfo,
+  PowerPlanKind,
+  ProcessPriority,
+  TrimResult,
+}
 
 const sharedProcesses = shallowRef<ProcessInfo[]>([])
 const sharedSummary = ref<SystemSummary | null>(null)
@@ -135,6 +159,13 @@ export function useMonitor() {
   const memHistory = computed<number[]>(() => summary.value?.mem_history ?? [])
   const gpuHistory = computed<number[]>(() => summary.value?.gpu_history ?? [])
   const diskIoHistory = computed<number[]>(() => summary.value?.disk_io_history ?? [])
+  const memoryBreakdown = computed<MemoryBreakdown | null>(
+    () => summary.value?.memory_breakdown ?? null,
+  )
+  const cpuDetail = computed<CpuDetail | null>(() => summary.value?.cpu_detail ?? null)
+  const diskVolumes = computed<DiskVolumeInfo[]>(() => summary.value?.disk_volumes ?? [])
+  const autoTrim = computed<AutoTrimStats | null>(() => summary.value?.auto_trim ?? null)
+  const powerPlan = computed<PowerPlanInfo | null>(() => summary.value?.power_plan ?? null)
 
   async function fetch() {
     try {
@@ -187,6 +218,38 @@ export function useMonitor() {
 
   async function trimMemory(): Promise<TrimResult> {
     return invoke<TrimResult>('trim_memory')
+  }
+
+  async function trimProcess(pid: number): Promise<TrimResult> {
+    return invoke<TrimResult>('trim_process', { pid })
+  }
+
+  async function trimProcessesByName(name: string): Promise<TrimResult> {
+    return invoke<TrimResult>('trim_processes_by_name', { name })
+  }
+
+  async function setProcessEfficiencyMode(
+    pid: number,
+    name: string,
+    enabled: boolean,
+  ): Promise<EcoQosResult> {
+    return invoke<EcoQosResult>('set_process_efficiency_mode', { pid, name, enabled })
+  }
+
+  async function setProcessPriority(
+    pid: number,
+    name: string,
+    priority: ProcessPriority,
+  ): Promise<string> {
+    return invoke<string>('set_process_priority', { pid, name, priority })
+  }
+
+  async function setPowerPlan(kind: PowerPlanKind): Promise<PowerPlanInfo> {
+    const info = await invoke<PowerPlanInfo>('set_power_plan', { kind })
+    if (summary.value) {
+      summary.value = { ...summary.value, power_plan: info }
+    }
+    return info
   }
 
   /** 从 exe 路径提取图标，返回 base64 data URL */
@@ -251,8 +314,18 @@ export function useMonitor() {
     memHistory,
     gpuHistory,
     diskIoHistory,
+    memoryBreakdown,
+    cpuDetail,
+    diskVolumes,
+    autoTrim,
+    powerPlan,
     killProcess,
     trimMemory,
+    trimProcess,
+    trimProcessesByName,
+    setProcessEfficiencyMode,
+    setProcessPriority,
+    setPowerPlan,
     getProcessIcon,
     setAlertThresholds,
     setPaused,

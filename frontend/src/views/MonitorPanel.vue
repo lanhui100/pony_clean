@@ -1,10 +1,14 @@
 <script setup lang="ts">
 import { ref, computed, watch, onUnmounted } from 'vue'
-import { X, Zap, Loader2, Pin, PinOff } from 'lucide-vue-next'
+import { X, Zap, Loader2, Pin, PinOff, Leaf, Sparkles, ShieldCheck, Layers, List } from 'lucide-vue-next'
 import { Toast } from '../components/ui/toast'
 import NetDot from '../components/NetDot.vue'
 import SparklineChart, { type SparklineTone } from '../components/SparklineChart.vue'
-import { useMonitor, type ProcessInfo } from '../composables/useMonitor'
+import {
+  useMonitor,
+  type PowerPlanKind,
+  type ProcessInfo,
+} from '../composables/useMonitor'
 
 const {
   processes,
@@ -14,6 +18,10 @@ const {
   paused,
   killProcess,
   trimMemory,
+  trimProcess,
+  trimProcessesByName,
+  setProcessEfficiencyMode,
+  setPowerPlan,
   getProcessIcon,
   setPaused,
   netQuality,
@@ -28,14 +36,20 @@ const {
   memHistory,
   gpuHistory,
   diskIoHistory,
+  memoryBreakdown,
+  cpuDetail,
+  autoTrim,
+  powerPlan,
 } = useMonitor()
 
 const props = defineProps<{
   search: string
 }>()
 
-const sortKey = ref<'name' | 'cpu' | 'mem_mb' | 'mem_pct' | 'disk_io'>('cpu')
+const sortKey = ref<'name' | 'cpu' | 'mem_mb' | 'mem_pct' | 'disk_io'>('mem_mb')
 const sortDir = ref<'asc' | 'desc'>('desc')
+/** 默认按应用名聚合，避免 Chrome/Edge/VSCode 几十个子进程分散视线 */
+const groupByApp = ref(true)
 
 // 图标缓存：exe_path → base64 data URL
 const iconCache = ref<Record<string, string>>({})
@@ -62,10 +76,23 @@ const killingPids = ref<Record<number, boolean>>({})
 const trimMsg = ref('')
 const trimming = ref(false)
 let trimTimer: ReturnType<typeof setTimeout> | null = null
+const switchingPlan = ref(false)
+
+const POWER_PLAN_OPTIONS: { kind: PowerPlanKind; label: string }[] = [
+  { kind: 'power_saver', label: '节能' },
+  { kind: 'balanced', label: '平衡' },
+  { kind: 'high_performance', label: '高性能' },
+]
 
 // 固定列表：暂停轮询，便于稳定关闭目标程序
 function togglePinned() {
   setPaused(!paused.value)
+}
+
+function flashActionMsg(msg: string, durationMs = 3500) {
+  trimMsg.value = msg
+  if (trimTimer) clearTimeout(trimTimer)
+  trimTimer = setTimeout(() => { trimMsg.value = '' }, durationMs)
 }
 
 async function handleTrim() {
@@ -74,13 +101,61 @@ async function handleTrim() {
   trimMsg.value = ''
   try {
     const r = await trimMemory()
-    trimMsg.value = `✓ 已释放 ${r.freed_mb.toFixed(1)} MB 内存`
+    flashActionMsg(`✓ 已释放 ${r.freed_mb.toFixed(1)} MB 内存（处理 ${r.success} 个进程）`, 4000)
   } catch (e) {
-    trimMsg.value = `✗ ${e}`
+    flashActionMsg(`✗ ${e}`, 4000)
   }
   trimming.value = false
-  if (trimTimer) clearTimeout(trimTimer)
-  trimTimer = setTimeout(() => { trimMsg.value = '' }, 4000)
+}
+
+async function handleTrimTarget(row: DisplayRow) {
+  try {
+    const r = row.isGroup
+      ? await trimProcessesByName(row.name)
+      : await trimProcess(row.pid)
+    flashActionMsg(`✓ ${row.name} 已释放 ${r.freed_mb.toFixed(1)} MB`)
+  } catch (e) {
+    flashActionMsg(`✗ ${e}`)
+  }
+}
+
+async function handleEcoMode(row: DisplayRow) {
+  try {
+    if (row.isGroup) {
+      let okCount = 0
+      const targets = row.pids.slice(0, 12)
+      for (const pid of targets) {
+        try {
+          await setProcessEfficiencyMode(pid, row.name, true)
+          okCount++
+        } catch {
+          // 跳过个别受保护或已退出子进程
+        }
+      }
+      if (okCount > 0) {
+        flashActionMsg(`✓ 已为 ${row.name}（${okCount} 个进程）启用能效模式`)
+      } else {
+        flashActionMsg(`✗ 无法为 ${row.name} 启用能效模式（可能权限不足）`)
+      }
+    } else {
+      const res = await setProcessEfficiencyMode(row.pid, row.name, true)
+      flashActionMsg(`✓ ${res.message}`)
+    }
+  } catch (e) {
+    flashActionMsg(`✗ ${e}`)
+  }
+}
+
+async function handleSwitchPowerPlan(kind: PowerPlanKind) {
+  if (switchingPlan.value || powerPlan.value?.kind === kind) return
+  switchingPlan.value = true
+  try {
+    const res = await setPowerPlan(kind)
+    flashActionMsg(`✓ 已切换至「${res.label}」电源计划`)
+  } catch (e) {
+    flashActionMsg(`✗ ${e}`)
+  }
+  switchingPlan.value = false
 }
 
 interface ProcessRow extends ProcessInfo {
@@ -88,20 +163,65 @@ interface ProcessRow extends ProcessInfo {
   disk_io: number
 }
 
-const filtered = computed(() => {
+interface DisplayRow extends ProcessRow {
+  key: string
+  isGroup: boolean
+  count: number
+  pids: number[]
+}
+
+const filtered = computed<DisplayRow[]>(() => {
   const total = summary.value?.mem_total_mb ?? 0
-  let list: ProcessRow[] = processes.value.map(p => ({
-    ...p,
-    mem_pct: total > 0 ? (p.mem_mb / total) * 100 : 0,
-    disk_io: (p.disk_read_bps ?? 0) + (p.disk_write_bps ?? 0),
-  }))
+  let rows: DisplayRow[]
+
+  if (groupByApp.value) {
+    const map = new Map<string, DisplayRow>()
+    for (const p of processes.value) {
+      const norm = p.name.toLowerCase()
+      const diskIo = (p.disk_read_bps ?? 0) + (p.disk_write_bps ?? 0)
+      const existing = map.get(norm)
+      if (!existing) {
+        map.set(norm, {
+          ...p,
+          key: `grp:${norm}`,
+          isGroup: true,
+          count: 1,
+          pids: [p.pid],
+          mem_pct: total > 0 ? (p.mem_mb / total) * 100 : 0,
+          disk_io: diskIo,
+        })
+      } else {
+        existing.cpu += p.cpu
+        existing.mem_mb += p.mem_mb
+        existing.mem_pct = total > 0 ? (existing.mem_mb / total) * 100 : 0
+        existing.disk_read_bps = (existing.disk_read_bps ?? 0) + (p.disk_read_bps ?? 0)
+        existing.disk_write_bps = (existing.disk_write_bps ?? 0) + (p.disk_write_bps ?? 0)
+        existing.disk_io += diskIo
+        existing.count += 1
+        existing.pids.push(p.pid)
+        if (!existing.exe_path && p.exe_path) existing.exe_path = p.exe_path
+      }
+    }
+    rows = Array.from(map.values())
+  } else {
+    rows = processes.value.map(p => ({
+      ...p,
+      key: `pid:${p.pid}`,
+      isGroup: false,
+      count: 1,
+      pids: [p.pid],
+      mem_pct: total > 0 ? (p.mem_mb / total) * 100 : 0,
+      disk_io: (p.disk_read_bps ?? 0) + (p.disk_write_bps ?? 0),
+    }))
+  }
+
   const q = props.search.trim().toLowerCase()
   if (q) {
-    list = list.filter(p => p.name.toLowerCase().includes(q))
+    rows = rows.filter(p => p.name.toLowerCase().includes(q))
   }
   const key = sortKey.value
   const dir = sortDir.value
-  const sorted = list.toSorted((a, b) => {
+  const sorted = rows.toSorted((a, b) => {
     const va: string | number = a[key]
     const vb: string | number = b[key]
     if (va < vb) return dir === 'asc' ? -1 : 1
@@ -124,31 +244,51 @@ const memPct = computed(() => {
   return (s.mem_used_mb / s.mem_total_mb) * 100
 })
 
+const cpuFreqLabel = computed(() => {
+  const d = cpuDetail.value
+  if (!d || d.logical_cores <= 0) return ''
+  const ghz = d.freq_mhz > 0 ? ` · ${(d.freq_mhz / 1000).toFixed(1)}GHz` : ''
+  return `${d.logical_cores}核${ghz}`
+})
+
 /** 顶部状态主卡：面向普通消费者的直观状态结论 */
 const systemStatus = computed(() => {
   const cpu = summary.value?.cpu_total ?? 0
   const mem = memPct.value
   const gpu = gpuPercent.value ?? 0
+  const pressure = memoryBreakdown.value?.pressure
 
+  if (pressure === 'critical' || mem >= 90) {
+    return {
+      title: '内存严重吃紧',
+      subtitle: autoTrim.value?.enabled
+        ? `自动内存守护已就绪（≥${autoTrim.value.threshold_pct}%），也可立即一键释放`
+        : '内存已突破 90%，建议立即一键加速或给后台应用开启能效模式',
+      dotClass: 'bg-destructive',
+      titleClass: 'text-destructive',
+    }
+  }
   if (cpu >= 80 || gpu >= 85) {
     return {
       title: '电脑有点忙',
-      subtitle: '当前负载偏高，可留意下方高占用程序',
+      subtitle: '当前负载偏高，可对后台高耗程序开启能效模式',
       dotClass: 'bg-destructive',
       titleClass: 'text-foreground',
     }
   }
-  if (mem >= 75) {
+  if (pressure === 'high' || mem >= 75) {
     return {
       title: '内存偏紧',
-      subtitle: '点击右侧一键加速，释放闲置内存',
+      subtitle: '点击右侧一键加速，或对下方高内存应用单独释放',
       dotClass: 'bg-warning',
       titleClass: 'text-foreground',
     }
   }
   return {
     title: '运行流畅',
-    subtitle: '各项资源状态良好，随时可一键提速',
+    subtitle: autoTrim.value?.enabled
+      ? `自动守护运行中（≥${autoTrim.value.threshold_pct}% 自动释放）`
+      : '各项资源状态良好，随时可一键提速',
     dotClass: 'bg-success',
     titleClass: 'text-foreground',
   }
@@ -363,10 +503,16 @@ onUnmounted(() => {
       <!-- 处理器 -->
       <div
         class="flex flex-col justify-between rounded-2xl bg-white/[0.045] px-3 py-2.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] transition-colors hover:bg-white/[0.075]"
+        :title="cpuDetail?.brand ? `${cpuDetail.brand} (${cpuFreqLabel})` : undefined"
       >
         <div class="flex items-baseline justify-between gap-1">
-          <span class="text-[11px] font-medium text-muted-foreground/85">处理器</span>
-          <span class="text-base font-bold tabular-nums leading-none" :class="cpuTextColor(summary?.cpu_total ?? 0)">
+          <span class="truncate text-[11px] font-medium text-muted-foreground/85">
+            处理器
+            <span v-if="cpuFreqLabel" class="ml-1 text-[10px] font-normal text-muted-foreground/60">
+              {{ cpuFreqLabel }}
+            </span>
+          </span>
+          <span class="shrink-0 text-base font-bold tabular-nums leading-none" :class="cpuTextColor(summary?.cpu_total ?? 0)">
             {{ summary ? summary.cpu_total.toFixed(1) : '—' }}<span class="text-[10px] font-semibold">%</span>
           </span>
         </div>
@@ -378,6 +524,9 @@ onUnmounted(() => {
       <!-- 内存 -->
       <div
         class="flex flex-col justify-between rounded-2xl bg-white/[0.045] px-3 py-2.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] transition-colors hover:bg-white/[0.075]"
+        :title="memoryBreakdown
+          ? `提交 ${fmMemGb(memoryBreakdown.commit_used_mb)}/${fmMemGb(memoryBreakdown.commit_limit_mb)}G · 系统缓存 ${fmMemGb(memoryBreakdown.system_cache_mb)}G · 内核池 ${Math.round(memoryBreakdown.kernel_paged_mb + memoryBreakdown.kernel_nonpaged_mb)}M`
+          : undefined"
       >
         <div class="flex items-baseline justify-between gap-1">
           <span class="truncate text-[11px] font-medium text-muted-foreground/85">
@@ -428,6 +577,52 @@ onUnmounted(() => {
         <div class="mt-2">
           <SparklineChart :data="diskIoHistory" :min="0" :tone="diskIoTone" :height="24" :dimmed="paused" />
         </div>
+      </div>
+    </div>
+
+    <!-- ═══ 内存深度摘要 + 电源计划快切 ═══ -->
+    <div
+      class="flex shrink-0 items-center justify-between gap-2 rounded-xl bg-white/[0.045] px-2.5 py-1.5 text-[10px] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
+      :class="{ 'opacity-60': paused }"
+    >
+      <div class="flex min-w-0 items-center gap-2 truncate text-muted-foreground/85">
+        <span
+          v-if="memoryBreakdown && memoryBreakdown.commit_limit_mb > 0"
+          class="tabular-nums"
+          title="Windows 提交内存（Commit Charge：物理内存 + 分页文件承诺量）"
+        >
+          提交 <strong class="font-semibold text-foreground/90">{{ fmMemGb(memoryBreakdown.commit_used_mb) }}/{{ fmMemGb(memoryBreakdown.commit_limit_mb) }}G</strong>
+        </span>
+        <span
+          v-if="autoTrim?.enabled"
+          class="inline-flex items-center gap-1 rounded-md bg-success/15 px-1.5 py-0.5 text-[10px] font-medium text-success"
+          :title="autoTrim.trigger_count > 0
+            ? `已自动触发 ${autoTrim.trigger_count} 次，累计释放 ${autoTrim.total_freed_mb.toFixed(0)} MB`
+            : `内存持续 ≥${autoTrim.threshold_pct}% 时自动安全释放`"
+        >
+          <ShieldCheck class="h-2.5 w-2.5" />
+          <span v-if="autoTrim.trigger_count > 0">已护航 {{ Math.round(autoTrim.total_freed_mb) }}M</span>
+          <span v-else>守护 ≥{{ autoTrim.threshold_pct }}%</span>
+        </span>
+      </div>
+
+      <div
+        class="inline-flex shrink-0 items-center rounded-lg bg-white/[0.05] p-0.5"
+        title="快速切换 Windows 系统电源计划"
+      >
+        <button
+          v-for="opt in POWER_PLAN_OPTIONS"
+          :key="opt.kind"
+          type="button"
+          class="rounded-md px-1.5 py-0.5 text-[10px] font-medium transition-colors disabled:opacity-50"
+          :class="powerPlan?.kind === opt.kind
+            ? 'bg-primary text-primary-foreground shadow-sm'
+            : 'text-muted-foreground/75 hover:text-foreground'"
+          :disabled="switchingPlan"
+          @click="handleSwitchPowerPlan(opt.kind)"
+        >
+          {{ opt.label }}
+        </button>
       </div>
     </div>
 
@@ -482,31 +677,46 @@ onUnmounted(() => {
     <div
       class="flex min-h-0 flex-1 flex-col rounded-2xl bg-white/[0.045] px-2.5 py-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
     >
-      <!-- 列表标题 + 固定按钮 -->
+      <!-- 列表标题 + 聚合切换 + 固定按钮 -->
       <div class="flex shrink-0 items-center justify-between px-1 pb-1.5">
         <div class="flex items-center gap-1.5">
           <span class="text-xs font-semibold text-foreground/90">占用较高的程序</span>
           <span
             v-if="summary?.process_count"
             class="text-[10px] tabular-nums text-muted-foreground/60"
-            :title="`后台共运行 ${summary.process_count} 个程序`"
+            :title="`后台共运行 ${summary.process_count} 个进程`"
           >
             {{ summary.process_count }}
           </span>
         </div>
-        <button
-          type="button"
-          class="inline-flex h-6 items-center gap-1 rounded-lg px-2 text-[10px] font-medium transition-colors"
-          :class="paused
-            ? 'bg-primary/20 text-primary'
-            : 'text-muted-foreground/75 hover:bg-white/[0.075] hover:text-foreground'"
-          :title="paused ? '已暂停刷新，点击恢复实时更新' : '暂停列表刷新，方便准确关闭程序'"
-          @click="togglePinned"
-        >
-          <PinOff v-if="paused" class="h-3 w-3" />
-          <Pin v-else class="h-3 w-3" />
-          <span>{{ paused ? '恢复刷新' : '固定列表' }}</span>
-        </button>
+        <div class="flex items-center gap-1">
+          <button
+            type="button"
+            class="inline-flex h-6 items-center gap-1 rounded-lg px-2 text-[10px] font-medium transition-colors"
+            :class="groupByApp
+              ? 'bg-primary/20 text-primary'
+              : 'text-muted-foreground/75 hover:bg-white/[0.075] hover:text-foreground'"
+            :title="groupByApp ? '当前按应用聚合多进程总占用，点击展开单个进程' : '当前按单进程显示，点击合并同名应用'"
+            @click="groupByApp = !groupByApp"
+          >
+            <Layers v-if="groupByApp" class="h-3 w-3" />
+            <List v-else class="h-3 w-3" />
+            <span>{{ groupByApp ? '按应用' : '按进程' }}</span>
+          </button>
+          <button
+            type="button"
+            class="inline-flex h-6 items-center gap-1 rounded-lg px-2 text-[10px] font-medium transition-colors"
+            :class="paused
+              ? 'bg-primary/20 text-primary'
+              : 'text-muted-foreground/75 hover:bg-white/[0.075] hover:text-foreground'"
+            :title="paused ? '已暂停刷新，点击恢复实时更新' : '暂停列表刷新，方便准确操作程序'"
+            @click="togglePinned"
+          >
+            <PinOff v-if="paused" class="h-3 w-3" />
+            <Pin v-else class="h-3 w-3" />
+            <span>{{ paused ? '恢复' : '固定' }}</span>
+          </button>
+        </div>
       </div>
 
       <!-- Loading skeleton -->
@@ -553,33 +763,33 @@ onUnmounted(() => {
         <div class="flex shrink-0 items-center gap-1.5 px-1.5 py-1 text-[10px] font-medium text-muted-foreground/75">
           <button
             type="button"
-            class="flex-[7] text-left transition-colors hover:text-foreground"
+            class="flex-[6.5] text-left transition-colors hover:text-foreground"
             @click="toggleSort('name')"
           >
-            程序 {{ sortIcon('name') }}
+            {{ groupByApp ? '应用' : '程序' }} {{ sortIcon('name') }}
           </button>
           <button
             type="button"
-            class="flex-[2.6] whitespace-nowrap text-left transition-colors hover:text-foreground"
+            class="flex-[2.4] whitespace-nowrap text-left transition-colors hover:text-foreground"
             @click="toggleSort('cpu')"
           >
             处理器 {{ sortIcon('cpu') }}
           </button>
           <button
             type="button"
-            class="flex-[3.4] whitespace-nowrap text-left transition-colors hover:text-foreground"
+            class="flex-[3.2] whitespace-nowrap text-left transition-colors hover:text-foreground"
             @click="toggleSort('mem_mb')"
           >
             内存 {{ sortIcon('mem_mb') }}
           </button>
           <button
             type="button"
-            class="flex-[2.5] whitespace-nowrap text-right transition-colors hover:text-foreground"
+            class="flex-[2.1] whitespace-nowrap text-right transition-colors hover:text-foreground"
             @click="toggleSort('disk_io')"
           >
             磁盘 {{ sortIcon('disk_io') }}
           </button>
-          <div class="w-5" />
+          <div :class="groupByApp ? 'w-10' : 'w-14'" />
         </div>
 
         <!-- 列表项 -->
@@ -587,12 +797,12 @@ onUnmounted(() => {
           <div class="space-y-0.5">
             <div
               v-for="p in filtered"
-              :key="p.pid"
+              :key="p.key"
               class="group flex items-center gap-1.5 rounded-xl px-1.5 py-1.5 text-xs transition-colors hover:bg-white/[0.075]"
             >
               <span
-                class="flex flex-[7] items-center gap-1.5 truncate"
-                :title="`${p.name} (PID ${p.pid})`"
+                class="flex flex-[6.5] items-center gap-1.5 truncate"
+                :title="p.isGroup ? `${p.name}（共 ${p.count} 个进程）` : `${p.name} (PID ${p.pid})`"
               >
                 <img
                   v-if="p.exe_path && iconCache[p.exe_path]"
@@ -601,45 +811,76 @@ onUnmounted(() => {
                   alt=""
                 />
                 <span class="truncate text-foreground/90">{{ p.name }}</span>
+                <span
+                  v-if="p.isGroup && p.count > 1"
+                  class="shrink-0 rounded bg-white/[0.08] px-1 py-0.2 text-[9px] tabular-nums text-muted-foreground/85"
+                >
+                  ×{{ p.count }}
+                </span>
               </span>
-              <span :class="['flex-[2.6] whitespace-nowrap text-left tabular-nums', cpuTextColor(p.cpu)]">
+              <span :class="['flex-[2.4] whitespace-nowrap text-left tabular-nums', cpuTextColor(p.cpu)]">
                 {{ Math.min(p.cpu, 999).toFixed(1) }}%
               </span>
-              <span :class="['flex-[3.4] whitespace-nowrap text-left tabular-nums', memTextColor(p.mem_pct)]">
+              <span :class="['flex-[3.2] whitespace-nowrap text-left tabular-nums', memTextColor(p.mem_pct)]">
                 {{ fmMem(p.mem_mb) }} <span class="text-[10px] text-muted-foreground/70">{{ fmPct(p.mem_pct) }}</span>
               </span>
               <span
-                class="flex-[2.5] whitespace-nowrap text-right text-[11px] tabular-nums"
+                class="flex-[2.1] whitespace-nowrap text-right text-[11px] tabular-nums"
                 :class="p.disk_io > 0 ? diskIoTextColor(p.disk_io) : 'text-muted-foreground/55'"
                 :title="p.disk_io > 0 ? `读取 ${speedParts(p.disk_read_bps ?? 0).value} ${speedParts(p.disk_read_bps ?? 0).unit} / 写入 ${speedParts(p.disk_write_bps ?? 0).value} ${speedParts(p.disk_write_bps ?? 0).unit}` : '无磁盘读写'"
               >
                 {{ fmProcIo(p.disk_io) }}
               </span>
-              <div v-if="!killingPids[p.pid]" class="flex w-5 shrink-0 items-center justify-center">
-                <Transition name="btn-swap" mode="out-in">
-                  <button
-                    v-if="confirmPid !== p.pid"
-                    key="kill"
-                    type="button"
-                    class="flex h-4.5 w-4.5 cursor-pointer items-center justify-center rounded-full text-muted-foreground/75 opacity-0 transition-all hover:bg-destructive/20 hover:text-destructive group-hover:opacity-100 focus-visible:opacity-100"
-                    :title="`关闭 ${p.name}`"
-                    @click="handleKill(p)"
-                  >
-                    <X class="h-2.5 w-2.5" />
-                  </button>
-                  <button
-                    v-else
-                    key="confirm"
-                    type="button"
-                    class="flex h-4.5 w-4.5 cursor-pointer items-center justify-center rounded-full bg-destructive text-[10px] font-bold leading-none text-destructive-foreground opacity-100 transition-all hover:bg-destructive/90 focus-visible:opacity-100"
-                    title="再次点击确认关闭"
-                    @click="handleKill(p)"
-                  >
-                    ?
-                  </button>
-                </Transition>
+
+              <!-- 悬浮快捷操作：释放内存 / 能效模式 / 关闭 -->
+              <div
+                class="flex shrink-0 items-center justify-end gap-0.5"
+                :class="groupByApp ? 'w-10' : 'w-14'"
+              >
+                <button
+                  type="button"
+                  class="flex h-4.5 w-4.5 cursor-pointer items-center justify-center rounded-full text-muted-foreground/75 opacity-0 transition-all hover:bg-primary/20 hover:text-primary group-hover:opacity-100 focus-visible:opacity-100"
+                  :title="p.isGroup ? `释放 ${p.name} 全部进程闲置内存` : `释放 ${p.name} 闲置内存`"
+                  @click="handleTrimTarget(p)"
+                >
+                  <Sparkles class="h-2.5 w-2.5" />
+                </button>
+                <button
+                  type="button"
+                  class="flex h-4.5 w-4.5 cursor-pointer items-center justify-center rounded-full text-muted-foreground/75 opacity-0 transition-all hover:bg-success/20 hover:text-success group-hover:opacity-100 focus-visible:opacity-100"
+                  :title="`为 ${p.name} 开启 Windows 能效模式（降 CPU/发热）`"
+                  @click="handleEcoMode(p)"
+                >
+                  <Leaf class="h-2.5 w-2.5" />
+                </button>
+                <template v-if="!p.isGroup">
+                  <div v-if="!killingPids[p.pid]" class="flex h-4.5 w-4.5 shrink-0 items-center justify-center">
+                    <Transition name="btn-swap" mode="out-in">
+                      <button
+                        v-if="confirmPid !== p.pid"
+                        key="kill"
+                        type="button"
+                        class="flex h-4.5 w-4.5 cursor-pointer items-center justify-center rounded-full text-muted-foreground/75 opacity-0 transition-all hover:bg-destructive/20 hover:text-destructive group-hover:opacity-100 focus-visible:opacity-100"
+                        :title="`关闭 ${p.name}`"
+                        @click="handleKill(p)"
+                      >
+                        <X class="h-2.5 w-2.5" />
+                      </button>
+                      <button
+                        v-else
+                        key="confirm"
+                        type="button"
+                        class="flex h-4.5 w-4.5 cursor-pointer items-center justify-center rounded-full bg-destructive text-[10px] font-bold leading-none text-destructive-foreground opacity-100 transition-all hover:bg-destructive/90 focus-visible:opacity-100"
+                        title="再次点击确认关闭"
+                        @click="handleKill(p)"
+                      >
+                        ?
+                      </button>
+                    </Transition>
+                  </div>
+                  <div v-else class="w-4.5 shrink-0" />
+                </template>
               </div>
-              <div v-else class="w-5 shrink-0" />
             </div>
           </div>
         </div>

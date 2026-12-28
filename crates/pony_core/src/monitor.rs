@@ -509,6 +509,33 @@ pub struct ProcessInfo {
     pub disk_write_bps: u64,
 }
 
+/// 处理器静态与频率遥测摘要
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct CpuDetail {
+    pub logical_cores: usize,
+    #[serde(default)]
+    pub physical_cores: Option<usize>,
+    /// 当前逻辑核心平均频率（MHz）
+    pub freq_mhz: u64,
+    /// 处理器型号名称
+    #[serde(default)]
+    pub brand: String,
+}
+
+/// 单个本地磁盘分区容量信息
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct DiskVolumeInfo {
+    pub mount_point: String,
+    pub name: String,
+    pub file_system: String,
+    /// 介质类型（SSD / HDD / Unknown）
+    pub kind: String,
+    pub used_gb: f64,
+    pub total_gb: f64,
+    pub available_gb: f64,
+    pub is_removable: bool,
+}
+
 /// 系统级聚合指标
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SystemSummary {
@@ -551,6 +578,21 @@ pub struct SystemSummary {
     /// 最近 30 个采样点的磁盘总 I/O 吞吐历史（读+写 B/s）
     #[serde(default)]
     pub disk_io_history: Vec<u64>,
+    /// 深度内存分解（Commit / 缓存 / 内核池 / 压力等级）
+    #[serde(default)]
+    pub memory_breakdown: crate::memory::MemoryBreakdown,
+    /// 处理器核心数、频率与型号
+    #[serde(default)]
+    pub cpu_detail: CpuDetail,
+    /// 全部本地磁盘分区容量列表
+    #[serde(default)]
+    pub disk_volumes: Vec<DiskVolumeInfo>,
+    /// 自动内存守护统计
+    #[serde(default)]
+    pub auto_trim: crate::memory::AutoTrimStats,
+    /// 当前 Windows 电源计划
+    #[serde(default)]
+    pub power_plan: crate::process_ctrl::PowerPlanInfo,
 }
 
 /// 完整快照：系统摘要 + 进程列表（按 CPU 降序）
@@ -570,6 +612,29 @@ pub enum MonitorCommand {
     },
     Trim {
         resp: oneshot::Sender<Result<crate::memory::TrimResult, String>>,
+    },
+    TrimProcess {
+        pid: u32,
+        resp: oneshot::Sender<Result<crate::memory::TrimResult, String>>,
+    },
+    TrimByName {
+        name: String,
+        resp: oneshot::Sender<Result<crate::memory::TrimResult, String>>,
+    },
+    SetEfficiencyMode {
+        pid: u32,
+        name: String,
+        enabled: bool,
+        resp: oneshot::Sender<Result<crate::process_ctrl::EcoQosResult, String>>,
+    },
+    SetProcessPriority {
+        pid: u32,
+        name: String,
+        priority: crate::process_ctrl::ProcessPriority,
+        resp: oneshot::Sender<Result<String, String>>,
+    },
+    UpdateMemoryGuard {
+        config: crate::memory::MemoryGuardConfig,
     },
     Shutdown,
 }
@@ -629,11 +694,16 @@ pub fn sort_processes(procs: &mut [ProcessInfo]) {
     });
 }
 
-/// 按 pid + name 双重校验后 kill 进程
+/// 按 pid + name 双重校验后 kill 进程（内置核心系统进程防线）
 ///
 /// 使用 `&System` 而非 `&mut System`，因为 sysinfo 的 process() 和
 /// process.kill() 均只需要不可变引用。
 pub fn kill_process(system: &sysinfo::System, pid: u32, expected_name: &str) -> Result<(), String> {
+    if crate::process_ctrl::is_protected_process(pid, expected_name) {
+        return Err(format!(
+            "Protected system process cannot be killed: {expected_name} ({pid})"
+        ));
+    }
     let pid = Pid::from_u32(pid);
     match system.process(pid) {
         None => Err(format!("Process {pid} not found")),
@@ -650,6 +720,62 @@ pub fn kill_process(system: &sysinfo::System, pid: u32, expected_name: &str) -> 
             Ok(())
         }
     }
+}
+
+/// 采集处理器核心数、平均频率与型号信息
+fn collect_cpu_detail(system: &System) -> CpuDetail {
+    let cpus = system.cpus();
+    let logical_cores = cpus.len();
+    let freq_mhz = if logical_cores > 0 {
+        let sum: u64 = cpus.iter().map(|c| c.frequency()).sum();
+        sum / (logical_cores as u64)
+    } else {
+        0
+    };
+    let brand = cpus
+        .first()
+        .map(|c| c.brand().trim().to_string())
+        .unwrap_or_default();
+    CpuDetail {
+        logical_cores,
+        physical_cores: system.physical_core_count(),
+        freq_mhz,
+        brand,
+    }
+}
+
+/// 采集全部本地磁盘分区容量信息（过滤容量为 0 的虚拟挂载点）
+fn collect_disk_volumes(disks: &Disks) -> Vec<DiskVolumeInfo> {
+    const GB: f64 = 1_073_741_824.0;
+    let mut volumes = Vec::new();
+    for d in disks.list() {
+        let total = d.total_space();
+        if total == 0 {
+            continue;
+        }
+        let available = d.available_space();
+        let used = total.saturating_sub(available);
+        let mount_point = d.mount_point().to_string_lossy().to_string();
+        let name = d.name().to_string_lossy().to_string();
+        let file_system = d.file_system().to_string_lossy().to_string();
+        let kind = match d.kind() {
+            sysinfo::DiskKind::SSD => "SSD".to_string(),
+            sysinfo::DiskKind::HDD => "HDD".to_string(),
+            sysinfo::DiskKind::Unknown(_) => "Unknown".to_string(),
+        };
+        volumes.push(DiskVolumeInfo {
+            mount_point,
+            name,
+            file_system,
+            kind,
+            used_gb: used as f64 / GB,
+            total_gb: total as f64 / GB,
+            available_gb: available as f64 / GB,
+            is_removable: d.is_removable(),
+        });
+    }
+    volumes.sort_by(|a, b| a.mount_point.cmp(&b.mount_point));
+    volumes
 }
 
 /// 启动网络探测线程并返回共享健康状态（SPEC-032）
@@ -677,6 +803,7 @@ fn read_net_health(
 }
 
 /// 采集单周期完整快照（`start` 与 `start_shared` 共用）
+#[allow(clippy::too_many_arguments)]
 fn collect_snapshot(
     system: &System,
     disks: &mut Disks,
@@ -685,6 +812,7 @@ fn collect_snapshot(
     gpu_sampler: &mut gpu::GpuSampler,
     disk_io_sampler: &mut DiskIoSampler,
     history: &mut HistoryBuffers,
+    auto_guard: &crate::memory::AutoMemoryGuard,
 ) -> Snapshot {
     // 处理 NaN：sysinfo 在进程退出等边界情况可能返回 NaN
     let cpu_total = system.global_cpu_info().cpu_usage();
@@ -694,21 +822,16 @@ fn collect_snapshot(
     // （最高 num_cpus × 100%），除以核心数使其与 global_cpu 同为 0-100% 刻度
     let num_cpus = system.cpus().len().max(1) as f32;
 
-    // 获取 C 盘信息
+    // 获取全部分区及 C 盘信息
     disks.refresh_list();
-    let (disk_used_gb, disk_total_gb) = disks
-        .list()
+    let disk_volumes = collect_disk_volumes(disks);
+    let (disk_used_gb, disk_total_gb) = disk_volumes
         .iter()
-        .find(|d| {
-            let mp = d.mount_point().to_string_lossy();
-            mp == "C:" || mp == "C:\\" || mp.starts_with("C:\\")
+        .find(|v| {
+            v.mount_point == "C:" || v.mount_point == "C:\\" || v.mount_point.starts_with("C:\\")
         })
-        .map(|d| {
-            let total = d.total_space() as f64;
-            let available = d.available_space() as f64;
-            let used = if total > 0.0 { total - available } else { 0.0 };
-            (used / 1_073_741_824.0, total / 1_073_741_824.0)
-        })
+        .or_else(|| disk_volumes.first())
+        .map(|v| (v.used_gb, v.total_gb))
         .unwrap_or((0.0, 0.0));
 
     // 网络吞吐与健康状态（采样器内部含 500ms 间隔地板防噪声尖峰）
@@ -719,8 +842,11 @@ fn collect_snapshot(
     let gpu_usage_pct = gpu_sampler.sample();
     let (proc_disk_rates, disk_read_bps, disk_write_bps) = disk_io_sampler.sample_system(system);
 
-    let mem_used_mb = system.used_memory() as f64 / (1024.0 * 1024.0);
-    let mem_total_mb = system.total_memory() as f64 / (1024.0 * 1024.0);
+    let memory_breakdown = crate::memory::collect_memory_breakdown(system);
+    let mem_used_mb = memory_breakdown.physical_used_mb;
+    let mem_total_mb = memory_breakdown.physical_total_mb;
+    let cpu_detail = collect_cpu_detail(system);
+    let power_plan = crate::process_ctrl::get_active_power_plan();
 
     history.record(
         cpu_total,
@@ -749,6 +875,11 @@ fn collect_snapshot(
         mem_history: history.mem.to_vec(),
         gpu_history: history.gpu.to_vec(),
         disk_io_history: history.disk_io.to_vec(),
+        memory_breakdown,
+        cpu_detail,
+        disk_volumes,
+        auto_trim: auto_guard.stats(),
+        power_plan,
     };
 
     let count = system.processes().len();
@@ -805,13 +936,18 @@ pub fn start(
         let mut gpu_sampler = gpu::GpuSampler::new();
         let mut disk_io_sampler = DiskIoSampler::new();
         let mut history = HistoryBuffers::new();
+        let mut auto_guard =
+            crate::memory::AutoMemoryGuard::new(crate::memory::MemoryGuardConfig {
+                enabled: false,
+                ..crate::memory::MemoryGuardConfig::default()
+            });
 
         loop {
             // 500ms 子间隔轮询，避免 Shutdown 响应延迟过长
             for _ in 0..10 {
                 match cmd_rx.recv_timeout(Duration::from_millis(500)) {
                     Ok(cmd) => {
-                        if handle_command(Some(cmd), &mut system) {
+                        if handle_command(Some(cmd), &mut system, &mut auto_guard) {
                             return;
                         }
                     }
@@ -839,6 +975,7 @@ pub fn start(
                 &mut gpu_sampler,
                 &mut disk_io_sampler,
                 &mut history,
+                &auto_guard,
             );
             let _ = tx.send(snap);
         }
@@ -848,7 +985,11 @@ pub fn start(
 }
 
 /// 处理命令，返回 true 表示应当退出
-fn handle_command(cmd: Option<MonitorCommand>, system: &mut sysinfo::System) -> bool {
+fn handle_command(
+    cmd: Option<MonitorCommand>,
+    system: &mut sysinfo::System,
+    auto_guard: &mut crate::memory::AutoMemoryGuard,
+) -> bool {
     match cmd {
         Some(MonitorCommand::Kill { pid, name, resp }) => {
             let result = kill_process(system, pid, &name);
@@ -858,10 +999,65 @@ fn handle_command(cmd: Option<MonitorCommand>, system: &mut sysinfo::System) -> 
             false
         }
         Some(MonitorCommand::Trim { resp }) => {
-            let result = crate::memory::trim_all(system);
+            let opts = auto_guard.config().to_trim_options();
+            let result = crate::memory::trim_with_options(system, &opts);
             if let Err(e) = resp.send(Ok(result)) {
                 tracing::warn!("Failed to send trim result: receiver dropped ({:?})", e);
             }
+            false
+        }
+        Some(MonitorCommand::TrimProcess { pid, resp }) => {
+            let result = crate::memory::trim_single_process(system, pid);
+            if let Err(e) = resp.send(result) {
+                tracing::warn!(
+                    "Failed to send trim_process result: receiver dropped ({:?})",
+                    e
+                );
+            }
+            false
+        }
+        Some(MonitorCommand::TrimByName { name, resp }) => {
+            let result = crate::memory::trim_processes_by_name(system, &name);
+            if let Err(e) = resp.send(Ok(result)) {
+                tracing::warn!(
+                    "Failed to send trim_by_name result: receiver dropped ({:?})",
+                    e
+                );
+            }
+            false
+        }
+        Some(MonitorCommand::SetEfficiencyMode {
+            pid,
+            name,
+            enabled,
+            resp,
+        }) => {
+            let result = crate::process_ctrl::set_efficiency_mode(pid, &name, enabled);
+            if let Err(e) = resp.send(result) {
+                tracing::warn!(
+                    "Failed to send set_efficiency_mode result: receiver dropped ({:?})",
+                    e
+                );
+            }
+            false
+        }
+        Some(MonitorCommand::SetProcessPriority {
+            pid,
+            name,
+            priority,
+            resp,
+        }) => {
+            let result = crate::process_ctrl::set_process_priority(pid, &name, priority);
+            if let Err(e) = resp.send(result) {
+                tracing::warn!(
+                    "Failed to send set_process_priority result: receiver dropped ({:?})",
+                    e
+                );
+            }
+            false
+        }
+        Some(MonitorCommand::UpdateMemoryGuard { config }) => {
+            auto_guard.update_config(config);
             false
         }
         Some(MonitorCommand::Shutdown) | None => true,
@@ -886,10 +1082,12 @@ pub fn start_shared(
         let mut gpu_sampler = gpu::GpuSampler::new();
         let mut disk_io_sampler = DiskIoSampler::new();
         let mut history = HistoryBuffers::new();
+        let initial_guard_cfg = crate::cleaner::load_config().memory_guard;
+        let mut auto_guard = crate::memory::AutoMemoryGuard::new(initial_guard_cfg);
         loop {
             match cmd_rx.recv_timeout(Duration::from_millis(2000)) {
                 Ok(cmd) => {
-                    if handle_command(Some(cmd), &mut system) {
+                    if handle_command(Some(cmd), &mut system, &mut auto_guard) {
                         return;
                     }
                 }
@@ -901,6 +1099,20 @@ pub fn start_shared(
             system.refresh_processes();
             system.refresh_memory();
 
+            // 自动内存守护：当物理内存连续超阈值且超出冷却期时，自动安全释放非前台进程工作集
+            let mem_total = system.total_memory();
+            if mem_total > 0 {
+                let mem_pct = ((system.used_memory() as f64 / mem_total as f64) * 100.0) as f32;
+                if let Some(res) = auto_guard.maybe_run(&mut system, mem_pct) {
+                    tracing::info!(
+                        freed_mb = res.freed_mb,
+                        success = res.success,
+                        skipped = res.skipped,
+                        "AutoMemoryGuard triggered working set trim"
+                    );
+                }
+            }
+
             let snap = collect_snapshot(
                 &system,
                 &mut disks,
@@ -909,6 +1121,7 @@ pub fn start_shared(
                 &mut gpu_sampler,
                 &mut disk_io_sampler,
                 &mut history,
+                &auto_guard,
             );
             if let Ok(mut guard) = snapshot.write() {
                 *guard = Some(snap);
@@ -947,7 +1160,7 @@ mod tests {
 
     #[test]
     fn test_summary_net_fields_serialized() {
-        // SPEC-032 + SPEC-039 契约：全部新旧键恒存在；未就绪时可空字段为字面 null
+        // SPEC-032 + SPEC-039 + 深度资源管理契约：全部新旧键恒存在；未就绪时可空字段为字面 null
         let s = SystemSummary {
             cpu_total: 1.0,
             mem_used_mb: 1.0,
@@ -966,6 +1179,11 @@ mod tests {
             mem_history: vec![],
             gpu_history: vec![],
             disk_io_history: vec![],
+            memory_breakdown: crate::memory::MemoryBreakdown::default(),
+            cpu_detail: CpuDetail::default(),
+            disk_volumes: vec![],
+            auto_trim: crate::memory::AutoTrimStats::default(),
+            power_plan: crate::process_ctrl::PowerPlanInfo::default(),
         };
         let v = serde_json::to_value(&s).unwrap();
         for key in [
@@ -980,6 +1198,11 @@ mod tests {
             "mem_history",
             "gpu_history",
             "disk_io_history",
+            "memory_breakdown",
+            "cpu_detail",
+            "disk_volumes",
+            "auto_trim",
+            "power_plan",
         ] {
             assert!(v.get(key).is_some(), "missing key {key}");
         }

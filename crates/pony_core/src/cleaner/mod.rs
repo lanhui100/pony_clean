@@ -313,6 +313,9 @@ pub struct PonyConfig {
     /// 磁盘分析参数（TASK-028）：大文件阈值与目录占用分解层数，缺失时使用默认值
     #[serde(default)]
     pub disk_scan: Option<DiskScanConfig>,
+    /// 自动内存守护配置（缺失时使用默认安全配置）
+    #[serde(default)]
+    pub memory_guard: crate::memory::MemoryGuardConfig,
 }
 
 impl Default for PonyConfig {
@@ -329,6 +332,7 @@ impl Default for PonyConfig {
             per_target_config: HashMap::new(),
             custom_targets: Vec::new(),
             disk_scan: None,
+            memory_guard: crate::memory::MemoryGuardConfig::default(),
         }
     }
 }

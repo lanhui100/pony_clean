@@ -24,7 +24,7 @@ const emit = defineEmits<{
 
 /* ═══════════ 磁盘概况 ═══════════ */
 
-const { summary } = useMonitor()
+const { summary, diskVolumes } = useMonitor()
 
 function diskThreshold(pct: number) {
   if (pct < 65) return 'low'
@@ -530,6 +530,38 @@ const cleanToastMsg = computed(() => {
           <ScanSearch v-else class="h-3.5 w-3.5" />
           <span>{{ hasAnyResult ? '重新扫描' : '开始扫描' }}</span>
         </button>
+      </div>
+
+      <!-- 多分区总览（检测到多个本地磁盘分区时展示 C:/D:/E: 等容量与介质类型） -->
+      <div
+        v-if="diskVolumes.length > 1"
+        class="mt-2.5 grid grid-cols-2 gap-1.5 border-t border-white/[0.06] pt-2.5"
+      >
+        <div
+          v-for="vol in diskVolumes.slice(0, 6)"
+          :key="vol.mount_point"
+          class="rounded-xl bg-white/[0.03] px-2 py-1.5"
+          :title="`${vol.mount_point} (${vol.file_system || vol.kind}) · 可用 ${vol.available_gb.toFixed(1)} GB`"
+        >
+          <div class="flex items-center justify-between gap-1 text-[10px]">
+            <span class="truncate font-semibold text-foreground/90">
+              {{ vol.mount_point }}
+              <span v-if="vol.kind && vol.kind !== 'Unknown'" class="ml-0.5 font-normal text-muted-foreground/65">
+                {{ vol.kind }}
+              </span>
+            </span>
+            <span class="shrink-0 tabular-nums text-muted-foreground/80">
+              {{ vol.used_gb.toFixed(0) }}/{{ vol.total_gb.toFixed(0) }}G
+            </span>
+          </div>
+          <div class="mt-1 h-1 overflow-hidden rounded-full bg-white/10">
+            <span
+              class="block h-full rounded-full transition-all duration-300"
+              :class="diskColor(vol.total_gb > 0 ? (vol.used_gb / vol.total_gb) * 100 : 0)"
+              :style="{ width: Math.min(vol.total_gb > 0 ? (vol.used_gb / vol.total_gb) * 100 : 0, 100) + '%' }"
+            />
+          </div>
+        </div>
       </div>
     </div>
 

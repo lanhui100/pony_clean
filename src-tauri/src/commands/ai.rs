@@ -364,20 +364,52 @@ impl CoreReadOnlyExecutor {
             })
             .collect();
 
+        // 按应用名聚合内存占用，便于 AI 快速识别 Chrome/Edge/Electron/IDE 多进程吃内存根因
+        let mut app_mem: HashMap<String, (f64, f32, usize)> = HashMap::new();
+        for p in &snap.processes {
+            let entry = app_mem.entry(p.name.clone()).or_insert((0.0, 0.0, 0));
+            entry.0 += p.mem_mb;
+            entry.1 += p.cpu;
+            entry.2 += 1;
+        }
+        let mut grouped: Vec<(String, f64, f32, usize)> = app_mem
+            .into_iter()
+            .map(|(name, (mem, cpu, count))| (name, mem, cpu, count))
+            .collect();
+        grouped.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        let top_memory_apps: Vec<Value> = grouped
+            .into_iter()
+            .take(10)
+            .map(|(name, mem_mb, cpu_pct, process_count)| {
+                json!({
+                    "name": name,
+                    "mem_mb": (mem_mb * 10.0).round() / 10.0,
+                    "cpu_pct": (cpu_pct * 10.0).round() / 10.0,
+                    "process_count": process_count,
+                })
+            })
+            .collect();
+
         json!({
             "summary": {
                 "cpu_total_pct": (snap.summary.cpu_total * 10.0).round() / 10.0,
+                "cpu_detail": snap.summary.cpu_detail,
                 "mem_used_mb": snap.summary.mem_used_mb.round(),
                 "mem_total_mb": snap.summary.mem_total_mb.round(),
+                "memory_breakdown": snap.summary.memory_breakdown,
+                "auto_trim": snap.summary.auto_trim,
+                "power_plan": snap.summary.power_plan,
                 "gpu_usage_pct": snap.summary.gpu_usage_pct,
                 "disk_used_gb": (snap.summary.disk_used_gb * 10.0).round() / 10.0,
                 "disk_total_gb": (snap.summary.disk_total_gb * 10.0).round() / 10.0,
+                "disk_volumes": snap.summary.disk_volumes,
                 "disk_read_bps": snap.summary.disk_read_bps,
                 "disk_write_bps": snap.summary.disk_write_bps,
                 "net_down_bps": snap.summary.net_down_bps.round(),
                 "net_up_bps": snap.summary.net_up_bps.round(),
                 "process_count": snap.summary.process_count,
             },
+            "top_memory_apps": top_memory_apps,
             "top_processes": top_processes,
         })
     }

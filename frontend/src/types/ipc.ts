@@ -18,6 +18,16 @@ export interface CustomTarget {
   enabled: boolean
 }
 
+/** 自动内存守护配置（与后端 pony_core::memory::MemoryGuardConfig 对齐） */
+export interface MemoryGuardConfig {
+  enabled: boolean
+  threshold_pct: number
+  cooldown_secs: number
+  exclude_foreground: boolean
+  min_process_mb: number
+  whitelist: string[]
+}
+
 /** 统一应用与清理配置（与后端 pony_core::cleaner::PonyConfig 对齐） */
 export interface AppConfig {
   version?: number
@@ -32,6 +42,8 @@ export interface AppConfig {
   custom_targets: CustomTarget[]
   /** TASK-028：磁盘分析参数（旧配置缺失为 null，UI 回退默认 100/3） */
   disk_scan?: { min_bytes_mb?: number | null; dir_depth?: number | null } | null
+  /** 自动内存守护配置 */
+  memory_guard?: MemoryGuardConfig
 }
 
 export interface CleanItem {
@@ -98,7 +110,85 @@ export interface DirUsage {
 /** 公网连通质量（与后端 NetQuality serde 小写序列化对齐） */
 export type NetQuality = 'good' | 'poor' | 'offline'
 
-/** 系统资源摘要（含 SPEC-039 GPU / 磁盘 I/O / 30 点趋势历史） */
+/** 内存压力等级 */
+export type MemoryPressure = 'normal' | 'elevated' | 'high' | 'critical'
+
+/** 深度内存分解快照（单位 MB） */
+export interface MemoryBreakdown {
+  physical_used_mb: number
+  physical_available_mb: number
+  physical_total_mb: number
+  physical_used_pct: number
+  commit_used_mb: number
+  commit_limit_mb: number
+  commit_used_pct: number
+  swap_used_mb: number
+  swap_total_mb: number
+  system_cache_mb: number
+  kernel_paged_mb: number
+  kernel_nonpaged_mb: number
+  pressure: MemoryPressure
+}
+
+/** 处理器静态与频率遥测摘要 */
+export interface CpuDetail {
+  logical_cores: number
+  physical_cores?: number | null
+  freq_mhz: number
+  brand?: string
+}
+
+/** 单个本地磁盘分区容量信息 */
+export interface DiskVolumeInfo {
+  mount_point: string
+  name: string
+  file_system: string
+  kind: string
+  used_gb: number
+  total_gb: number
+  available_gb: number
+  is_removable: boolean
+}
+
+/** 自动内存守护运行态统计 */
+export interface AutoTrimStats {
+  enabled: boolean
+  threshold_pct: number
+  trigger_count: number
+  total_freed_mb: number
+  last_freed_mb: number
+  last_triggered_epoch_secs?: number | null
+}
+
+/** Windows 电源计划分类 */
+export type PowerPlanKind =
+  | 'power_saver'
+  | 'balanced'
+  | 'high_performance'
+  | 'ultimate_performance'
+  | 'custom'
+  | 'unknown'
+
+/** 当前电源计划摘要 */
+export interface PowerPlanInfo {
+  kind: PowerPlanKind
+  label: string
+  guid?: string | null
+}
+
+/** 进程调度优先级档位 */
+export type ProcessPriority = 'idle' | 'below_normal' | 'normal' | 'above_normal' | 'high'
+
+/** 能效模式（EcoQoS）操作结果 */
+export interface EcoQosResult {
+  pid: number
+  enabled: boolean
+  eco_qos_applied: boolean
+  priority_applied: boolean
+  message: string
+}
+
+/** 系统资源摘要（含 SPEC-039 与深度 Windows 资源遥测） */
 export interface SystemSummary {
   cpu_total: number
   mem_used_mb: number
@@ -124,6 +214,16 @@ export interface SystemSummary {
   gpu_history?: number[]
   /** 最近 30 个采样点的磁盘总 I/O 吞吐历史（读+写 B/s） */
   disk_io_history?: number[]
+  /** 深度内存分解（Commit / 缓存 / 内核池 / 压力等级） */
+  memory_breakdown?: MemoryBreakdown
+  /** 处理器核心数与频率 */
+  cpu_detail?: CpuDetail
+  /** 全部本地磁盘分区列表 */
+  disk_volumes?: DiskVolumeInfo[]
+  /** 自动内存守护统计 */
+  auto_trim?: AutoTrimStats
+  /** 当前 Windows 电源计划 */
+  power_plan?: PowerPlanInfo
 }
 
 /** 进程快照（含 SPEC-039 进程级磁盘读写速率 B/s） */

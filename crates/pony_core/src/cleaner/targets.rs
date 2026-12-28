@@ -427,5 +427,49 @@ pub fn get_clean_targets() -> Vec<ScanTarget> {
             "Gradle 构建缓存（清理后构建速度下降）".into(),
         )
         .with_aggregate(),
+        // === 深度 Windows 资源清理增补（GPU 着色器 / 蓝屏转储 / 现代开发缓存）===
+        ScanTarget::new(
+            "dx_shader_cache".into(),
+            "%LOCALAPPDATA%\\D3DSCache",
+            SafetyLevel::Safe,
+            Category::SystemCache,
+            "DirectX 着色器缓存".into(),
+        ),
+        ScanTarget::new(
+            "nvidia_dx_cache".into(),
+            "%LOCALAPPDATA%\\NVIDIA\\DXCache",
+            SafetyLevel::Safe,
+            Category::SystemCache,
+            "NVIDIA DirectX 着色器缓存".into(),
+        ),
+        ScanTarget::new(
+            "nvidia_gl_cache".into(),
+            "%LOCALAPPDATA%\\NVIDIA\\GLCache",
+            SafetyLevel::Safe,
+            Category::SystemCache,
+            "NVIDIA OpenGL 着色器缓存".into(),
+        ),
+        ScanTarget::new(
+            "amd_dx_cache".into(),
+            "%LOCALAPPDATA%\\AMD\\DxCache",
+            SafetyLevel::Safe,
+            Category::SystemCache,
+            "AMD DirectX 着色器缓存".into(),
+        ),
+        ScanTarget::new(
+            "win_minidump".into(),
+            "%WINDIR%\\Minidump",
+            SafetyLevel::Safe,
+            Category::Logs,
+            "系统蓝屏小转储（Minidump）".into(),
+        ),
+        ScanTarget::new(
+            "uv_cache".into(),
+            "%LOCALAPPDATA%\\uv\\cache",
+            SafetyLevel::Safe,
+            Category::DevCache,
+            "uv Python 包缓存".into(),
+        )
+        .with_aggregate(),
     ]
 }
