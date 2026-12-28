@@ -20,6 +20,9 @@ pub fn set_config(
         let _ = tx.send(MonitorCommand::UpdateMemoryGuard {
             config: config.memory_guard.clone(),
         });
+        let _ = tx.send(MonitorCommand::UpdateAutoEco {
+            config: config.auto_eco.clone(),
+        });
     }
     pony_core::startup::set_app_autostart(config.autostart)
 }

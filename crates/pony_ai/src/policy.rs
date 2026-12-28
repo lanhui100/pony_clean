@@ -237,6 +237,89 @@ impl PolicyGate {
                 operation: PlannedOperation::TrimMemory,
             }),
 
+            PlannedOperation::TrimAppMemory { app_name } => {
+                if pony_core::process_ctrl::is_protected_process(1000, &app_name) {
+                    return PolicyDecision::Blocked(PolicyViolation {
+                        tool_name: call.name.clone(),
+                        reason_code: PolicyBlockCode::CoreSystemProcess,
+                        message: format!("受保护的系统关键进程 `{app_name}` 禁止整理内存"),
+                    });
+                }
+                PolicyDecision::Allowed(ValidatedAction {
+                    tool_name: call.name.clone(),
+                    tier: ToolTier::L1SafeWrite,
+                    title: format!("释放 {app_name} 闲置内存"),
+                    description: format!(
+                        "定向整理同名应用 `{app_name}` 全部进程的工作集，不关闭应用也不影响数据。"
+                    ),
+                    reversible: true,
+                    requires_uac: false,
+                    operation: PlannedOperation::TrimAppMemory { app_name },
+                })
+            }
+
+            PlannedOperation::SetProcessEfficiencyMode {
+                pid,
+                expected_name,
+                enabled,
+            } => {
+                if pony_core::process_ctrl::is_protected_process(pid, &expected_name) {
+                    return PolicyDecision::Blocked(PolicyViolation {
+                        tool_name: call.name.clone(),
+                        reason_code: PolicyBlockCode::CoreSystemProcess,
+                        message: format!(
+                            "受保护的系统关键进程 `{expected_name}` (PID {pid}) 禁止调整能效模式"
+                        ),
+                    });
+                }
+                let action_label = if enabled {
+                    "开启能效模式（EcoQoS）"
+                } else {
+                    "恢复正常调度模式"
+                };
+                PolicyDecision::Allowed(ValidatedAction {
+                    tool_name: call.name.clone(),
+                    tier: ToolTier::L1SafeWrite,
+                    title: format!("为 {expected_name} {action_label}"),
+                    description: format!(
+                        "对进程 `{expected_name}` (PID {pid}) {action_label}，可随时切回，无数据风险。"
+                    ),
+                    reversible: true,
+                    requires_uac: false,
+                    operation: PlannedOperation::SetProcessEfficiencyMode {
+                        pid,
+                        expected_name,
+                        enabled,
+                    },
+                })
+            }
+
+            PlannedOperation::SetPowerPlan { plan } => {
+                let label = match plan.as_str() {
+                    "power_saver" => "节能模式",
+                    "balanced" => "平衡模式",
+                    "high_performance" => "高性能模式",
+                    _ => {
+                        return PolicyDecision::Blocked(PolicyViolation {
+                            tool_name: call.name.clone(),
+                            reason_code: PolicyBlockCode::InvalidArguments,
+                            message: format!(
+                                "不支持的电源计划 `{plan}`，仅允许 power_saver / balanced / high_performance"
+                            ),
+                        });
+                    }
+                };
+                PolicyDecision::Allowed(ValidatedAction {
+                    tool_name: call.name.clone(),
+                    tier: ToolTier::L1SafeWrite,
+                    title: format!("切换系统电源计划为{label}"),
+                    description: format!("通过 Windows 原生电源 API 切换至{label}，可随时切回。"),
+                    reversible: true,
+                    requires_uac: false,
+                    operation: PlannedOperation::SetPowerPlan { plan },
+                })
+            }
+
             PlannedOperation::CleanSafeTargets { target_ids } => {
                 let catalog = default_targets();
                 let mut descriptions = Vec::new();

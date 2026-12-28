@@ -8,6 +8,12 @@
 
 <!-- 合并新变更后在此按类型追加条目：- Added: / - Changed: / - Fixed: / - Removed: / - Security:（中文描述） -->
 
+- Added: 自动后台节能引擎（Auto EcoQoS，`pony_core::process_ctrl::AutoEcoEngine`）—— 支持在设置页配置受控应用与后台延迟（默认 30 秒，含常见应用一键预设），切到后台自动开启 Windows 能效模式降耗降温、切回前台立即恢复正常调度，监控页同步展示运行状态与高亮标识
+- Added: 进程私有提交内存（Private Bytes）与应用级内存增长趋势追踪（`AppMemoryTrendTracker`）—— Windows 下对 Top 25 高内存进程采集 `PrivateUsage` 并在监控悬浮提示中区分工作集与私有提交内存；滑动 10 分钟窗口识别持续上涨的应用并在列表中标出 `+XXXM↑` 增长徽章
+- Added: 工具自身轻量化优化 —— 控制中心收起时自动降频采样（2s → 5s），静默超过 60 秒后对自身执行温和工作集裁剪（`trim_self_working_set`），显著降低常驻物理内存占用
+- Added: 托盘右键快捷控制菜单 —— 无需展开窗口即可一键释放内存、快速切换 Windows 电源计划（节能 / 平衡 / 高性能）或开关自动内存守护
+- Added: AI 操作员新增 3 个 L1 安全可逆原语（`trim_app_memory`、`set_process_efficiency_mode`、`set_power_plan`），并在系统快照上下文注入 `memory_trends` 与 `auto_eco` 状态
+
 ## [0.7.0] - 2026-12-28
 
 <!-- 合并新变更后在此按类型追加条目：- Added: / - Changed: / - Fixed: / - Removed: / - Security:（中文描述） -->

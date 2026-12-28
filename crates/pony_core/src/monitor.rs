@@ -498,6 +498,9 @@ pub struct ProcessInfo {
     pub name: String,
     pub cpu: f32,
     pub mem_mb: f64,
+    /// 私有提交内存（Private Bytes，单位 MB；仅对 Top 高内存进程在 Windows 下采集）
+    #[serde(default)]
+    pub private_mb: Option<f64>,
     pub status: String,
     /// 可执行文件路径（用于提取图标），可能为 None（系统进程等）
     pub exe_path: Option<String>,
@@ -507,6 +510,130 @@ pub struct ProcessInfo {
     /// 进程磁盘写入速率（B/s，基于 `sysinfo::Process::disk_usage()` 差分计算）
     #[serde(default)]
     pub disk_write_bps: u64,
+}
+
+/// 单个应用的内存增长趋势摘要（用于发现持续上涨 / 疑似内存泄漏大户）
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct AppMemoryTrend {
+    /// 展示用进程名（保留首次出现的原始大小写）
+    pub name: String,
+    /// 当前聚合内存占用（MB）
+    pub current_mb: f64,
+    /// 相对观察窗口起点的内存净变化（MB，正值表示增长）
+    pub delta_mb: f64,
+    /// 实际观察窗口时长（秒）
+    pub window_secs: u64,
+    /// 是否判定为持续上涨（净增 ≥ 50 MB 且后半窗均值高于前半窗）
+    pub is_growing: bool,
+}
+
+/// 应用级内存增长趋势追踪器（每 15 秒采样一次，滑动保留最近 40 点 ≈ 10 分钟）
+#[derive(Debug)]
+pub struct AppMemoryTrendTracker {
+    sample_interval: Duration,
+    max_points: usize,
+    last_sample: Option<Instant>,
+    /// 小写应用名 -> (展示名, 时间序列 (Instant, mem_mb))
+    series: HashMap<String, (String, VecDeque<(Instant, f64)>)>,
+    /// 最近一次计算出的趋势列表（按增长量降序）
+    cached_trends: Vec<AppMemoryTrend>,
+}
+
+impl Default for AppMemoryTrendTracker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AppMemoryTrendTracker {
+    pub fn new() -> Self {
+        Self {
+            sample_interval: Duration::from_secs(15),
+            max_points: 40,
+            last_sample: None,
+            series: HashMap::new(),
+            cached_trends: Vec::new(),
+        }
+    }
+
+    /// 供监控循环按周期喂入进程列表；未到采样间隔时返回缓存结果，避免高频分配
+    pub fn sample(&mut self, now: Instant, processes: &[(String, f64)]) -> Vec<AppMemoryTrend> {
+        if let Some(prev) = self.last_sample
+            && now.saturating_duration_since(prev) < self.sample_interval
+        {
+            return self.cached_trends.clone();
+        }
+        self.last_sample = Some(now);
+
+        // 按小写应用名聚合当前内存
+        let mut agg: HashMap<String, (String, f64)> = HashMap::new();
+        for (name, mem_mb) in processes {
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let key = trimmed.to_ascii_lowercase();
+            let entry = agg.entry(key).or_insert_with(|| (trimmed.to_string(), 0.0));
+            entry.1 += *mem_mb;
+        }
+
+        // 仅追踪当前已活跃应用，自动清理已退出应用防内存泄漏
+        self.series.retain(|k, _| agg.contains_key(k));
+
+        for (key, (display, total_mb)) in agg {
+            // 低于 30 MB 的小应用跳过追踪，减少常驻状态体积
+            if total_mb < 30.0 && !self.series.contains_key(&key) {
+                continue;
+            }
+            let entry = self
+                .series
+                .entry(key)
+                .or_insert_with(|| (display, VecDeque::with_capacity(self.max_points)));
+            if entry.1.len() == self.max_points {
+                entry.1.pop_front();
+            }
+            entry.1.push_back((now, total_mb));
+        }
+
+        let mut trends = Vec::new();
+        for (display, points) in self.series.values() {
+            if points.len() < 4 {
+                continue;
+            }
+            let (first_t, first_mb) = points.front().copied().unwrap();
+            let (last_t, last_mb) = points.back().copied().unwrap();
+            let delta_mb = last_mb - first_mb;
+            let window_secs = last_t.saturating_duration_since(first_t).as_secs();
+
+            let mid = points.len() / 2;
+            let first_half_avg: f64 =
+                points.iter().take(mid).map(|(_, m)| *m).sum::<f64>() / (mid as f64);
+            let second_half_avg: f64 = points.iter().skip(mid).map(|(_, m)| *m).sum::<f64>()
+                / ((points.len() - mid) as f64);
+
+            let is_growing = delta_mb >= 50.0 && (second_half_avg - first_half_avg) >= 20.0;
+            if is_growing || delta_mb >= 30.0 {
+                trends.push(AppMemoryTrend {
+                    name: display.clone(),
+                    current_mb: last_mb,
+                    delta_mb,
+                    window_secs,
+                    is_growing,
+                });
+            }
+        }
+
+        trends.sort_by(|a, b| {
+            b.is_growing.cmp(&a.is_growing).then_with(|| {
+                b.delta_mb
+                    .partial_cmp(&a.delta_mb)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+        });
+        trends.truncate(12);
+        self.cached_trends = trends.clone();
+        trends
+    }
 }
 
 /// 处理器静态与频率遥测摘要
@@ -593,6 +720,12 @@ pub struct SystemSummary {
     /// 当前 Windows 电源计划
     #[serde(default)]
     pub power_plan: crate::process_ctrl::PowerPlanInfo,
+    /// 自动后台能效模式（Auto EcoQoS）运行统计
+    #[serde(default)]
+    pub auto_eco: crate::process_ctrl::AutoEcoStats,
+    /// 持续上涨 / 内存增长显著的应用趋势列表
+    #[serde(default)]
+    pub memory_trends: Vec<AppMemoryTrend>,
 }
 
 /// 完整快照：系统摘要 + 进程列表（按 CPU 降序）
@@ -635,6 +768,13 @@ pub enum MonitorCommand {
     },
     UpdateMemoryGuard {
         config: crate::memory::MemoryGuardConfig,
+    },
+    UpdateAutoEco {
+        config: crate::process_ctrl::AutoEcoConfig,
+    },
+    /// 切换监控采样活跃态：`true` = 面板展开（2s 高频）；`false` = 后台静默（5s 降频 + 60s 自身工作集裁剪）
+    SetPollingMode {
+        active: bool,
     },
     Shutdown,
 }
@@ -813,6 +953,8 @@ fn collect_snapshot(
     disk_io_sampler: &mut DiskIoSampler,
     history: &mut HistoryBuffers,
     auto_guard: &crate::memory::AutoMemoryGuard,
+    auto_eco: &crate::process_ctrl::AutoEcoEngine,
+    trend_tracker: &mut AppMemoryTrendTracker,
 ) -> Snapshot {
     // 处理 NaN：sysinfo 在进程退出等边界情况可能返回 NaN
     let cpu_total = system.global_cpu_info().cpu_usage();
@@ -857,11 +999,51 @@ fn collect_snapshot(
         disk_write_bps,
     );
 
+    let count = system.processes().len();
+    let mut processes = Vec::with_capacity(count);
+    let mut trend_inputs = Vec::with_capacity(count);
+    for (&pid, process) in system.processes().iter() {
+        let pid_u32 = pid.as_u32();
+        let (p_read_bps, p_write_bps) = proc_disk_rates.get(&pid_u32).copied().unwrap_or((0, 0));
+        let mem_mb = process.memory() as f64 / (1024.0 * 1024.0);
+        let name = process.name().to_string();
+        trend_inputs.push((name.clone(), mem_mb));
+        processes.push(ProcessInfo {
+            pid: pid_u32,
+            name,
+            cpu: (if process.cpu_usage().is_nan() {
+                0.0
+            } else {
+                process.cpu_usage()
+            }) / num_cpus,
+            mem_mb,
+            private_mb: None,
+            status: format!("{:?}", process.status()),
+            exe_path: process.exe().map(|p| p.to_string_lossy().to_string()),
+            disk_read_bps: p_read_bps,
+            disk_write_bps: p_write_bps,
+        });
+    }
+
+    // 仅对 Top 25 高内存进程补充查询私有提交内存（Private Bytes），平衡诊断价值与采样开销
+    let mut mem_order: Vec<usize> = (0..processes.len()).collect();
+    mem_order.sort_by(|&a, &b| {
+        processes[b]
+            .mem_mb
+            .partial_cmp(&processes[a].mem_mb)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    for &idx in mem_order.iter().take(25) {
+        processes[idx].private_mb = crate::memory::query_process_private_mb(processes[idx].pid);
+    }
+
+    let memory_trends = trend_tracker.sample(Instant::now(), &trend_inputs);
+
     let summary = SystemSummary {
         cpu_total,
         mem_used_mb,
         mem_total_mb,
-        process_count: system.processes().len(),
+        process_count: count,
         disk_used_gb,
         disk_total_gb,
         net_down_bps,
@@ -880,28 +1062,9 @@ fn collect_snapshot(
         disk_volumes,
         auto_trim: auto_guard.stats(),
         power_plan,
+        auto_eco: auto_eco.stats(),
+        memory_trends,
     };
-
-    let count = system.processes().len();
-    let mut processes = Vec::with_capacity(count);
-    for (&pid, process) in system.processes().iter() {
-        let pid_u32 = pid.as_u32();
-        let (p_read_bps, p_write_bps) = proc_disk_rates.get(&pid_u32).copied().unwrap_or((0, 0));
-        processes.push(ProcessInfo {
-            pid: pid_u32,
-            name: process.name().to_string(),
-            cpu: (if process.cpu_usage().is_nan() {
-                0.0
-            } else {
-                process.cpu_usage()
-            }) / num_cpus,
-            mem_mb: process.memory() as f64 / (1024.0 * 1024.0),
-            status: format!("{:?}", process.status()),
-            exe_path: process.exe().map(|p| p.to_string_lossy().to_string()),
-            disk_read_bps: p_read_bps,
-            disk_write_bps: p_write_bps,
-        });
-    }
 
     sort_processes(&mut processes);
     Snapshot { summary, processes }
@@ -941,13 +1104,26 @@ pub fn start(
                 enabled: false,
                 ..crate::memory::MemoryGuardConfig::default()
             });
+        let mut auto_eco =
+            crate::process_ctrl::AutoEcoEngine::new(crate::process_ctrl::AutoEcoConfig {
+                enabled: false,
+                ..crate::process_ctrl::AutoEcoConfig::default()
+            });
+        let mut trend_tracker = AppMemoryTrendTracker::new();
+        let mut active_polling = true;
 
         loop {
             // 500ms 子间隔轮询，避免 Shutdown 响应延迟过长
             for _ in 0..10 {
                 match cmd_rx.recv_timeout(Duration::from_millis(500)) {
                     Ok(cmd) => {
-                        if handle_command(Some(cmd), &mut system, &mut auto_guard) {
+                        if handle_command(
+                            Some(cmd),
+                            &mut system,
+                            &mut auto_guard,
+                            &mut auto_eco,
+                            &mut active_polling,
+                        ) {
                             return;
                         }
                     }
@@ -976,6 +1152,8 @@ pub fn start(
                 &mut disk_io_sampler,
                 &mut history,
                 &auto_guard,
+                &auto_eco,
+                &mut trend_tracker,
             );
             let _ = tx.send(snap);
         }
@@ -989,6 +1167,8 @@ fn handle_command(
     cmd: Option<MonitorCommand>,
     system: &mut sysinfo::System,
     auto_guard: &mut crate::memory::AutoMemoryGuard,
+    auto_eco: &mut crate::process_ctrl::AutoEcoEngine,
+    active_polling: &mut bool,
 ) -> bool {
     match cmd {
         Some(MonitorCommand::Kill { pid, name, resp }) => {
@@ -1060,6 +1240,14 @@ fn handle_command(
             auto_guard.update_config(config);
             false
         }
+        Some(MonitorCommand::UpdateAutoEco { config }) => {
+            auto_eco.update_config(config);
+            false
+        }
+        Some(MonitorCommand::SetPollingMode { active }) => {
+            *active_polling = active;
+            false
+        }
         Some(MonitorCommand::Shutdown) | None => true,
     }
 }
@@ -1082,17 +1270,53 @@ pub fn start_shared(
         let mut gpu_sampler = gpu::GpuSampler::new();
         let mut disk_io_sampler = DiskIoSampler::new();
         let mut history = HistoryBuffers::new();
-        let initial_guard_cfg = crate::cleaner::load_config().memory_guard;
-        let mut auto_guard = crate::memory::AutoMemoryGuard::new(initial_guard_cfg);
+        let initial_cfg = crate::cleaner::load_config();
+        let mut auto_guard = crate::memory::AutoMemoryGuard::new(initial_cfg.memory_guard);
+        let mut auto_eco = crate::process_ctrl::AutoEcoEngine::new(initial_cfg.auto_eco);
+        let mut trend_tracker = AppMemoryTrendTracker::new();
+        let mut active_polling = true;
+        let mut inactive_since: Option<Instant> = None;
+        let mut self_trimmed_since_hide = false;
+
         loop {
-            match cmd_rx.recv_timeout(Duration::from_millis(2000)) {
+            let wait = if active_polling {
+                Duration::from_millis(2000)
+            } else {
+                Duration::from_millis(5000)
+            };
+            match cmd_rx.recv_timeout(wait) {
                 Ok(cmd) => {
-                    if handle_command(Some(cmd), &mut system, &mut auto_guard) {
+                    let prev_active = active_polling;
+                    if handle_command(
+                        Some(cmd),
+                        &mut system,
+                        &mut auto_guard,
+                        &mut auto_eco,
+                        &mut active_polling,
+                    ) {
                         return;
+                    }
+                    if active_polling != prev_active {
+                        if active_polling {
+                            inactive_since = None;
+                            self_trimmed_since_hide = false;
+                        } else {
+                            inactive_since = Some(Instant::now());
+                            self_trimmed_since_hide = false;
+                        }
                     }
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            }
+
+            // 面板隐藏静默超过 60 秒后，温和裁剪本进程自身工作集，压低工具常驻内存
+            if !active_polling
+                && !self_trimmed_since_hide
+                && inactive_since.is_some_and(|t| t.elapsed() >= Duration::from_secs(60))
+            {
+                let _ = crate::memory::trim_self_working_set();
+                self_trimmed_since_hide = true;
             }
 
             system.refresh_cpu();
@@ -1113,6 +1337,9 @@ pub fn start_shared(
                 }
             }
 
+            // 自动后台能效模式：切后台超时开启 EcoQoS，切回前台自动恢复正常调度
+            auto_eco.tick(&system, crate::memory::get_foreground_pid());
+
             let snap = collect_snapshot(
                 &system,
                 &mut disks,
@@ -1122,6 +1349,8 @@ pub fn start_shared(
                 &mut disk_io_sampler,
                 &mut history,
                 &auto_guard,
+                &auto_eco,
+                &mut trend_tracker,
             );
             if let Ok(mut guard) = snapshot.write() {
                 *guard = Some(snap);
@@ -1151,11 +1380,36 @@ mod tests {
             name: name.into(),
             cpu,
             mem_mb,
+            private_mb: None,
             status: "Running".into(),
             exe_path: None,
             disk_read_bps: 0,
             disk_write_bps: 0,
         }
+    }
+
+    #[test]
+    fn test_app_memory_trend_tracker_detects_steady_growth() {
+        let mut tracker = AppMemoryTrendTracker::new();
+        let t0 = Instant::now();
+        // 模拟 chrome.exe 在 4 个 15s 采样点中从 400 MB 持续涨到 520 MB，而 notepad 保持稳定
+        let mut latest = Vec::new();
+        for i in 0..5u64 {
+            let t = t0 + Duration::from_secs(i * 15);
+            let procs = vec![
+                ("chrome.exe".to_string(), 400.0 + (i as f64) * 30.0),
+                ("notepad.exe".to_string(), 80.0),
+            ];
+            latest = tracker.sample(t, &procs);
+        }
+        let chrome = latest
+            .iter()
+            .find(|t| t.name == "chrome.exe")
+            .expect("chrome.exe trend should be detected");
+        assert!(chrome.is_growing);
+        assert!((chrome.delta_mb - 120.0).abs() < 0.1);
+        assert_eq!(chrome.window_secs, 60);
+        assert!(!latest.iter().any(|t| t.name == "notepad.exe"));
     }
 
     #[test]
@@ -1184,6 +1438,8 @@ mod tests {
             disk_volumes: vec![],
             auto_trim: crate::memory::AutoTrimStats::default(),
             power_plan: crate::process_ctrl::PowerPlanInfo::default(),
+            auto_eco: crate::process_ctrl::AutoEcoStats::default(),
+            memory_trends: vec![],
         };
         let v = serde_json::to_value(&s).unwrap();
         for key in [
@@ -1203,6 +1459,8 @@ mod tests {
             "disk_volumes",
             "auto_trim",
             "power_plan",
+            "auto_eco",
+            "memory_trends",
         ] {
             assert!(v.get(key).is_some(), "missing key {key}");
         }

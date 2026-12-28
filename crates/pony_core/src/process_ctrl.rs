@@ -445,6 +445,225 @@ fn set_power_plan_impl(_guid: WinGuid, _kind: PowerPlanKind) -> Result<PowerPlan
     Err("电源计划切换仅支持 Windows".into())
 }
 
+fn default_auto_eco_enabled() -> bool {
+    true
+}
+
+fn default_auto_eco_delay_secs() -> u64 {
+    30
+}
+
+/// 自动后台能效模式（Auto EcoQoS）配置（持久化在 `PonyConfig.auto_eco`）
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutoEcoConfig {
+    /// 是否启用自动后台能效模式（默认 true）
+    #[serde(default = "default_auto_eco_enabled")]
+    pub enabled: bool,
+    /// 应用切到后台后延迟多少秒自动启用 EcoQoS（范围 5..=600，默认 30）
+    #[serde(default = "default_auto_eco_delay_secs")]
+    pub background_delay_secs: u64,
+    /// 受控应用进程名列表（不区分大小写，如 `wechat.exe`、`Code.exe`）
+    #[serde(default)]
+    pub apps: Vec<String>,
+}
+
+impl Default for AutoEcoConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_auto_eco_enabled(),
+            background_delay_secs: default_auto_eco_delay_secs(),
+            apps: Vec::new(),
+        }
+    }
+}
+
+impl AutoEcoConfig {
+    /// 钳制边界值、去重并清理空白条目
+    pub fn sanitized(&self) -> Self {
+        let mut seen = std::collections::HashSet::new();
+        let mut apps = Vec::new();
+        for raw in &self.apps {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let lower = trimmed.to_ascii_lowercase();
+            if seen.insert(lower) {
+                apps.push(trimmed.to_string());
+            }
+        }
+        Self {
+            enabled: self.enabled,
+            background_delay_secs: self.background_delay_secs.clamp(5, 600),
+            apps,
+        }
+    }
+}
+
+/// 自动后台能效模式运行态统计（随 `SystemSummary.auto_eco` 回传前端）
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct AutoEcoStats {
+    pub enabled: bool,
+    pub rule_count: usize,
+    pub throttled_pids: usize,
+    #[serde(default)]
+    pub throttled_apps: Vec<String>,
+}
+
+/// 自动后台能效模式状态机：切后台超时自动开启 EcoQoS，切回前台立即恢复正常调度
+#[derive(Debug)]
+pub struct AutoEcoEngine {
+    config: AutoEcoConfig,
+    /// 各受控应用（小写名）最近一次进入后台的起始时间
+    bg_since: std::collections::HashMap<String, std::time::Instant>,
+    /// 当前已被本引擎开启 EcoQoS 的 PID -> 小写应用名
+    throttled: std::collections::HashMap<u32, String>,
+}
+
+impl AutoEcoEngine {
+    pub fn new(config: AutoEcoConfig) -> Self {
+        Self {
+            config: config.sanitized(),
+            bg_since: std::collections::HashMap::new(),
+            throttled: std::collections::HashMap::new(),
+        }
+    }
+
+    pub fn update_config(&mut self, config: AutoEcoConfig) {
+        self.config = config.sanitized();
+    }
+
+    pub fn config(&self) -> &AutoEcoConfig {
+        &self.config
+    }
+
+    pub fn stats(&self) -> AutoEcoStats {
+        let mut app_set: Vec<String> = self
+            .throttled
+            .values()
+            .cloned()
+            .collect::<std::collections::HashSet<_>>()
+            .into_iter()
+            .collect();
+        app_set.sort();
+        AutoEcoStats {
+            enabled: self.config.enabled,
+            rule_count: self.config.apps.len(),
+            throttled_pids: self.throttled.len(),
+            throttled_apps: app_set,
+        }
+    }
+
+    /// 在真实系统监控循环中推进一个周期
+    pub fn tick(&mut self, system: &sysinfo::System, foreground_pid: Option<u32>) {
+        let procs: Vec<(u32, &str)> = system
+            .processes()
+            .iter()
+            .map(|(pid, p)| (pid.as_u32(), p.name()))
+            .collect();
+        self.evaluate_with(
+            std::time::Instant::now(),
+            &procs,
+            foreground_pid,
+            |pid, name, enabled| set_efficiency_mode(pid, name, enabled).map(|_| ()),
+        );
+    }
+
+    /// 纯逻辑状态推进（注入时间与调度回调，便于跨平台确定性单测）
+    pub fn evaluate_with<F>(
+        &mut self,
+        now: std::time::Instant,
+        processes: &[(u32, &str)],
+        foreground_pid: Option<u32>,
+        mut apply_eco: F,
+    ) where
+        F: FnMut(u32, &str, bool) -> Result<(), String>,
+    {
+        use std::collections::{HashMap, HashSet};
+
+        let live_map: HashMap<u32, &str> = processes.iter().copied().collect();
+        // 清理已退出 PID
+        self.throttled.retain(|pid, _| live_map.contains_key(pid));
+
+        // 停用或无规则时，恢复所有已节流进程
+        if !self.config.enabled || self.config.apps.is_empty() {
+            let to_restore: Vec<(u32, String)> = self.throttled.drain().collect();
+            for (pid, app_lower) in to_restore {
+                let raw_name = live_map.get(&pid).copied().unwrap_or(app_lower.as_str());
+                let _ = apply_eco(pid, raw_name, false);
+            }
+            self.bg_since.clear();
+            return;
+        }
+
+        let configured_apps: HashSet<String> = self
+            .config
+            .apps
+            .iter()
+            .map(|s| s.to_ascii_lowercase())
+            .collect();
+
+        // 若某应用已从规则中移除，立即恢复其已节流 PID
+        let removed_pids: Vec<(u32, String)> = self
+            .throttled
+            .iter()
+            .filter(|(_, app)| !configured_apps.contains(*app))
+            .map(|(&pid, app)| (pid, app.clone()))
+            .collect();
+        for (pid, app_lower) in removed_pids {
+            let raw_name = live_map.get(&pid).copied().unwrap_or(app_lower.as_str());
+            let _ = apply_eco(pid, raw_name, false);
+            self.throttled.remove(&pid);
+        }
+        self.bg_since.retain(|app, _| configured_apps.contains(app));
+
+        let foreground_app: Option<String> = foreground_pid
+            .and_then(|fg| live_map.get(&fg))
+            .map(|name| name.to_ascii_lowercase());
+
+        // 按规范化应用名分组非受保护进程
+        let mut grouped: HashMap<String, Vec<(u32, &str)>> = HashMap::new();
+        for &(pid, name) in processes {
+            if is_protected_process(pid, name) {
+                continue;
+            }
+            let lower = name.to_ascii_lowercase();
+            if configured_apps.contains(&lower) {
+                grouped.entry(lower).or_default().push((pid, name));
+            }
+        }
+
+        let delay = std::time::Duration::from_secs(self.config.background_delay_secs);
+        for app_lower in &configured_apps {
+            let Some(app_procs) = grouped.get(app_lower) else {
+                self.bg_since.remove(app_lower);
+                continue;
+            };
+
+            if foreground_app.as_deref() == Some(app_lower.as_str()) {
+                // 切回前台：重置后台计时并立即恢复该应用全部已节流进程
+                self.bg_since.remove(app_lower);
+                for &(pid, raw_name) in app_procs {
+                    if self.throttled.remove(&pid).is_some() {
+                        let _ = apply_eco(pid, raw_name, false);
+                    }
+                }
+            } else {
+                let since = *self.bg_since.entry(app_lower.clone()).or_insert(now);
+                if now.saturating_duration_since(since) >= delay {
+                    for &(pid, raw_name) in app_procs {
+                        if !self.throttled.contains_key(&pid)
+                            && apply_eco(pid, raw_name, true).is_ok()
+                        {
+                            self.throttled.insert(pid, app_lower.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -490,5 +709,127 @@ mod tests {
     fn test_rejects_protected_process_operations() {
         assert!(set_process_priority(4, "System", ProcessPriority::Idle).is_err());
         assert!(set_efficiency_mode(500, "lsass.exe", true).is_err());
+    }
+
+    #[test]
+    fn test_auto_eco_config_sanitized() {
+        let cfg = AutoEcoConfig {
+            enabled: true,
+            background_delay_secs: 1,
+            apps: vec![
+                " WeChat.exe ".into(),
+                "wechat.exe".into(),
+                "".into(),
+                "Code.exe".into(),
+            ],
+        }
+        .sanitized();
+        assert_eq!(cfg.background_delay_secs, 5);
+        assert_eq!(cfg.apps, vec!["WeChat.exe", "Code.exe"]);
+    }
+
+    #[test]
+    fn test_auto_eco_engine_throttles_after_delay_and_restores_on_foreground() {
+        let cfg = AutoEcoConfig {
+            enabled: true,
+            background_delay_secs: 30,
+            apps: vec!["WeChat.exe".into()],
+        };
+        let mut engine = AutoEcoEngine::new(cfg);
+        let t0 = std::time::Instant::now();
+        let procs = [
+            (1001, "WeChat.exe"),
+            (1002, "WeChat.exe"),
+            (2000, "chrome.exe"),
+        ];
+        let mut actions: Vec<(u32, bool)> = Vec::new();
+
+        // t=0: WeChat 在后台，开始计时但不立即节流
+        engine.evaluate_with(t0, &procs, Some(2000), |pid, _, en| {
+            actions.push((pid, en));
+            Ok(())
+        });
+        assert!(actions.is_empty());
+        assert_eq!(engine.stats().throttled_pids, 0);
+
+        // t=29s: 未达 30s，仍不节流
+        engine.evaluate_with(
+            t0 + std::time::Duration::from_secs(29),
+            &procs,
+            Some(2000),
+            |pid, _, en| {
+                actions.push((pid, en));
+                Ok(())
+            },
+        );
+        assert!(actions.is_empty());
+
+        // t=30s: 达到阈值，对两个 WeChat PID 开启 EcoQoS
+        engine.evaluate_with(
+            t0 + std::time::Duration::from_secs(30),
+            &procs,
+            Some(2000),
+            |pid, _, en| {
+                actions.push((pid, en));
+                Ok(())
+            },
+        );
+        assert_eq!(actions.len(), 2);
+        assert!(actions.iter().all(|(_, en)| *en));
+        assert_eq!(engine.stats().throttled_pids, 2);
+
+        // t=35s: WeChat 切回前台，立即恢复正常调度
+        actions.clear();
+        engine.evaluate_with(
+            t0 + std::time::Duration::from_secs(35),
+            &procs,
+            Some(1001),
+            |pid, _, en| {
+                actions.push((pid, en));
+                Ok(())
+            },
+        );
+        assert_eq!(actions.len(), 2);
+        assert!(actions.iter().all(|(_, en)| !*en));
+        assert_eq!(engine.stats().throttled_pids, 0);
+    }
+
+    #[test]
+    fn test_auto_eco_engine_restores_when_disabled() {
+        let cfg = AutoEcoConfig {
+            enabled: true,
+            background_delay_secs: 5,
+            apps: vec!["discord.exe".into()],
+        };
+        let mut engine = AutoEcoEngine::new(cfg);
+        let t0 = std::time::Instant::now();
+        let procs = [(3001, "discord.exe"), (4000, "code.exe")];
+
+        engine.evaluate_with(t0, &procs, Some(4000), |_, _, _| Ok(()));
+        engine.evaluate_with(
+            t0 + std::time::Duration::from_secs(6),
+            &procs,
+            Some(4000),
+            |_, _, _| Ok(()),
+        );
+        assert_eq!(engine.stats().throttled_pids, 1);
+
+        engine.update_config(AutoEcoConfig {
+            enabled: false,
+            background_delay_secs: 5,
+            apps: vec!["discord.exe".into()],
+        });
+        let mut restored = Vec::new();
+        engine.evaluate_with(
+            t0 + std::time::Duration::from_secs(8),
+            &procs,
+            Some(4000),
+            |pid, _, en| {
+                restored.push((pid, en));
+                Ok(())
+            },
+        );
+        assert_eq!(restored, vec![(3001, false)]);
+        assert_eq!(engine.stats().throttled_pids, 0);
     }
 }

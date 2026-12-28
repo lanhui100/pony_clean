@@ -28,6 +28,13 @@ export interface MemoryGuardConfig {
   whitelist: string[]
 }
 
+/** 自动后台能效模式（Auto EcoQoS）配置 */
+export interface AutoEcoConfig {
+  enabled: boolean
+  background_delay_secs: number
+  apps: string[]
+}
+
 /** 统一应用与清理配置（与后端 pony_core::cleaner::PonyConfig 对齐） */
 export interface AppConfig {
   version?: number
@@ -44,6 +51,8 @@ export interface AppConfig {
   disk_scan?: { min_bytes_mb?: number | null; dir_depth?: number | null } | null
   /** 自动内存守护配置 */
   memory_guard?: MemoryGuardConfig
+  /** 自动后台能效模式配置 */
+  auto_eco?: AutoEcoConfig
 }
 
 export interface CleanItem {
@@ -188,6 +197,23 @@ export interface EcoQosResult {
   message: string
 }
 
+/** 自动后台能效模式运行态统计 */
+export interface AutoEcoStats {
+  enabled: boolean
+  rule_count: number
+  throttled_pids: number
+  throttled_apps: string[]
+}
+
+/** 单个应用的内存增长趋势摘要 */
+export interface AppMemoryTrend {
+  name: string
+  current_mb: number
+  delta_mb: number
+  window_secs: number
+  is_growing: boolean
+}
+
 /** 系统资源摘要（含 SPEC-039 与深度 Windows 资源遥测） */
 export interface SystemSummary {
   cpu_total: number
@@ -224,14 +250,19 @@ export interface SystemSummary {
   auto_trim?: AutoTrimStats
   /** 当前 Windows 电源计划 */
   power_plan?: PowerPlanInfo
+  /** 自动后台能效模式统计 */
+  auto_eco?: AutoEcoStats
+  /** 持续上涨 / 内存增长显著的应用趋势列表 */
+  memory_trends?: AppMemoryTrend[]
 }
 
-/** 进程快照（含 SPEC-039 进程级磁盘读写速率 B/s） */
+/** 进程快照（含 SPEC-039 进程级磁盘读写速率 B/s 与私有提交内存） */
 export interface ProcessInfo {
   pid: number
   name: string
   cpu: number
   mem_mb: number
+  private_mb?: number | null
   status: string
   exe_path: string | null
   disk_read_bps?: number

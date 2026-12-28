@@ -8,6 +8,9 @@ import {
 
 import type {
   AppConfig,
+  AppMemoryTrend,
+  AutoEcoConfig,
+  AutoEcoStats,
   AutoTrimStats,
   CpuDetail,
   DiskVolumeInfo,
@@ -37,10 +40,13 @@ export interface SystemSummary extends BaseSystemSummary {
   disk_volumes?: DiskVolumeInfo[]
   auto_trim?: AutoTrimStats
   power_plan?: PowerPlanInfo
+  auto_eco?: AutoEcoStats
+  memory_trends?: AppMemoryTrend[]
 }
 
-/** SPEC-039 扩展进程快照类型（新增进程级磁盘读写速率 B/s） */
+/** SPEC-039 扩展进程快照类型（新增进程级磁盘读写速率 B/s 与私有提交内存） */
 export interface ProcessInfo extends BaseProcessInfo {
+  private_mb?: number | null
   disk_read_bps?: number
   disk_write_bps?: number
 }
@@ -51,6 +57,9 @@ export interface Snapshot extends Omit<BaseSnapshot, 'summary' | 'processes'> {
 }
 
 export type {
+  AppMemoryTrend,
+  AutoEcoConfig,
+  AutoEcoStats,
   AutoTrimStats,
   CpuDetail,
   DiskVolumeInfo,
@@ -166,6 +175,8 @@ export function useMonitor() {
   const diskVolumes = computed<DiskVolumeInfo[]>(() => summary.value?.disk_volumes ?? [])
   const autoTrim = computed<AutoTrimStats | null>(() => summary.value?.auto_trim ?? null)
   const powerPlan = computed<PowerPlanInfo | null>(() => summary.value?.power_plan ?? null)
+  const autoEco = computed<AutoEcoStats | null>(() => summary.value?.auto_eco ?? null)
+  const memoryTrends = computed<AppMemoryTrend[]>(() => summary.value?.memory_trends ?? [])
 
   async function fetch() {
     try {
@@ -319,6 +330,8 @@ export function useMonitor() {
     diskVolumes,
     autoTrim,
     powerPlan,
+    autoEco,
+    memoryTrends,
     killProcess,
     trimMemory,
     trimProcess,

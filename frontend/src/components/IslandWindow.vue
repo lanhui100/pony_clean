@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { invoke } from '@tauri-apps/api/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { emitTo, listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { motion } from 'motion-v'
@@ -64,6 +65,15 @@ const islandTransition = computed(() => {
 watch(pinned, (val) => {
   emitTo('capsule', 'island-pin-changed', { pinned: val }).catch(() => {})
 })
+
+// 面板展开/隐藏联动后台监控降频（2s <-> 5s）与闲置 60s 自身工作集裁剪
+watch(
+  visible,
+  (val) => {
+    invoke('set_monitor_active', { active: val }).catch(() => {})
+  },
+  { immediate: true },
+)
 
 function onIslandAnimComplete() {
   if (!visible.value) {

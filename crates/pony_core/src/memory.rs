@@ -654,6 +654,104 @@ pub fn trim_processes_by_name(system: &mut System, target_name: &str) -> TrimRes
     result
 }
 
+/// 查询单个进程的私有提交内存（Private Bytes，单位 MB）
+///
+/// Windows 下通过 `GetProcessMemoryInfo` 读取 `PROCESS_MEMORY_COUNTERS_EX.PrivateUsage`，
+/// 反映进程独占提交内存（相较于工作集更能定位真正耗尽 Commit Limit 的元凶）；
+/// 非 Windows 平台或权限不足时返回 `None`。
+#[cfg(target_os = "windows")]
+pub fn query_process_private_mb(pid: u32) -> Option<f64> {
+    if is_critical_pid(pid) {
+        return None;
+    }
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const MB: f64 = 1024.0 * 1024.0;
+
+    #[repr(C)]
+    struct ProcessMemoryCountersEx {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+        private_usage: usize,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> isize;
+        fn CloseHandle(h_object: isize) -> i32;
+    }
+
+    #[link(name = "psapi")]
+    unsafe extern "system" {
+        fn GetProcessMemoryInfo(
+            process: isize,
+            ppsmem_counters: *mut ProcessMemoryCountersEx,
+            cb: u32,
+        ) -> i32;
+    }
+
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle == 0 {
+            return None;
+        }
+        let mut counters = ProcessMemoryCountersEx {
+            cb: std::mem::size_of::<ProcessMemoryCountersEx>() as u32,
+            page_fault_count: 0,
+            peak_working_set_size: 0,
+            working_set_size: 0,
+            quota_peak_paged_pool_usage: 0,
+            quota_paged_pool_usage: 0,
+            quota_peak_non_paged_pool_usage: 0,
+            quota_non_paged_pool_usage: 0,
+            pagefile_usage: 0,
+            peak_pagefile_usage: 0,
+            private_usage: 0,
+        };
+        let ok = GetProcessMemoryInfo(handle, &mut counters, counters.cb) != 0;
+        let _ = CloseHandle(handle);
+        if ok && counters.private_usage > 0 {
+            Some(counters.private_usage as f64 / MB)
+        } else {
+            None
+        }
+    }
+}
+
+/// 非 Windows 平台占位：返回 `None`
+#[cfg(not(target_os = "windows"))]
+pub fn query_process_private_mb(pid: u32) -> Option<f64> {
+    let _ = pid;
+    None
+}
+
+/// 温和裁剪当前进程自身的工作集，降低面板隐藏静默期的物理内存常驻占用
+#[cfg(target_os = "windows")]
+pub fn trim_self_working_set() -> bool {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> isize;
+    }
+    #[link(name = "psapi")]
+    unsafe extern "system" {
+        fn EmptyWorkingSet(h_process: isize) -> i32;
+    }
+    unsafe { EmptyWorkingSet(GetCurrentProcess()) != 0 }
+}
+
+/// 非 Windows 平台占位：返回 `false`
+#[cfg(not(target_os = "windows"))]
+pub fn trim_self_working_set() -> bool {
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

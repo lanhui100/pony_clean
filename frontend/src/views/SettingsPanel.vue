@@ -448,6 +448,40 @@ const memoryGuardCooldown = ref(180)
 const memoryGuardExcludeFg = ref(true)
 const memoryGuardWhitelistText = ref('')
 
+// 自动后台节能（Auto EcoQoS）配置
+const AUTO_ECO_DELAY_OPTIONS = [
+  { value: 15, label: '15 秒' },
+  { value: 30, label: '30 秒' },
+  { value: 60, label: '1 分钟' },
+  { value: 180, label: '3 分钟' },
+]
+const AUTO_ECO_PRESET_APPS = ['WeChat.exe', 'chrome.exe', 'msedge.exe', 'Code.exe', 'Discord.exe']
+const autoEcoEnabled = ref(true)
+const autoEcoDelaySecs = ref(30)
+const autoEcoAppsText = ref('')
+
+function toggleAutoEcoPresetApp(app: string) {
+  const list = autoEcoAppsText.value
+    .split(/[,，\n]/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+  const lower = app.toLowerCase()
+  const idx = list.findIndex((item) => item.toLowerCase() === lower)
+  if (idx >= 0) {
+    list.splice(idx, 1)
+  } else {
+    list.push(app)
+  }
+  autoEcoAppsText.value = list.join(', ')
+}
+
+function isAutoEcoPresetSelected(app: string): boolean {
+  const lower = app.toLowerCase()
+  return autoEcoAppsText.value
+    .split(/[,，\n]/)
+    .some((s) => s.trim().toLowerCase() === lower)
+}
+
 // 自定义清理规则
 const customTargets = ref<CustomTarget[]>([])
 const customSectionOpen = ref(false)
@@ -490,6 +524,11 @@ onMounted(async () => {
       memoryGuardCooldown.value = cfg.memory_guard.cooldown_secs ?? 180
       memoryGuardExcludeFg.value = cfg.memory_guard.exclude_foreground ?? true
       memoryGuardWhitelistText.value = (cfg.memory_guard.whitelist ?? []).join(', ')
+    }
+    if (cfg.auto_eco) {
+      autoEcoEnabled.value = cfg.auto_eco.enabled ?? true
+      autoEcoDelaySecs.value = cfg.auto_eco.background_delay_secs ?? 30
+      autoEcoAppsText.value = (cfg.auto_eco.apps ?? []).join(', ')
     }
   } catch {
     // 使用默认值
@@ -557,6 +596,14 @@ async function handleSave() {
       exclude_foreground: memoryGuardExcludeFg.value,
       min_process_mb: cfg.memory_guard?.min_process_mb ?? 50,
       whitelist: memoryGuardWhitelistText.value
+        .split(/[,，\n]/)
+        .map((s) => s.trim())
+        .filter(Boolean),
+    }
+    cfg.auto_eco = {
+      enabled: autoEcoEnabled.value,
+      background_delay_secs: autoEcoDelaySecs.value,
+      apps: autoEcoAppsText.value
         .split(/[,，\n]/)
         .map((s) => s.trim())
         .filter(Boolean),
@@ -756,6 +803,68 @@ function categoryLabel(value: string) {
                 v-model="memoryGuardWhitelistText"
                 type="text"
                 placeholder="例如：obs64.exe, photoshop.exe"
+                class="w-full rounded-lg bg-white/[0.06] px-2.5 py-1.5 text-[11px] text-foreground placeholder:text-muted-foreground/50 focus:outline-none focus:ring-1 focus:ring-primary/60"
+              />
+            </div>
+          </template>
+        </div>
+
+        <!-- 自动后台节能（Auto EcoQoS） -->
+        <div class="space-y-3 rounded-xl bg-white/[0.03] p-2.5">
+          <div class="flex items-center justify-between gap-3">
+            <div>
+              <p class="text-xs font-medium text-foreground/90">自动后台节能（Auto EcoQoS）</p>
+              <p class="mt-0.5 text-[10px] text-muted-foreground/75">
+                指定应用切到后台后自动降为能效模式省电降温，切回前台秒恢复
+              </p>
+            </div>
+            <button
+              type="button"
+              class="relative h-4.5 w-8 shrink-0 rounded-full transition-colors"
+              :class="autoEcoEnabled ? 'bg-success/85' : 'bg-white/15'"
+              role="switch"
+              :aria-checked="autoEcoEnabled"
+              @click="autoEcoEnabled = !autoEcoEnabled"
+            >
+              <span
+                class="absolute top-0.5 h-3.5 w-3.5 rounded-full bg-white shadow transition-all"
+                :class="autoEcoEnabled ? 'left-[16px]' : 'left-0.5'"
+              />
+            </button>
+          </div>
+
+          <template v-if="autoEcoEnabled">
+            <div class="space-y-1">
+              <p class="text-[11px] text-foreground/90">切到后台多久后开启节能</p>
+              <div class="rounded-xl bg-white/[0.05] p-0.5">
+                <OptionPicker
+                  :model-value="autoEcoDelaySecs"
+                  :options="AUTO_ECO_DELAY_OPTIONS"
+                  @update:model-value="(val) => (autoEcoDelaySecs = Number(val))"
+                />
+              </div>
+            </div>
+
+            <div class="space-y-1.5">
+              <p class="text-[11px] text-foreground/90">自动节能应用列表（逗号分隔）</p>
+              <div class="flex flex-wrap gap-1">
+                <button
+                  v-for="preset in AUTO_ECO_PRESET_APPS"
+                  :key="preset"
+                  type="button"
+                  class="rounded-md px-1.5 py-0.5 text-[10px] transition-colors"
+                  :class="isAutoEcoPresetSelected(preset)
+                    ? 'bg-success/20 text-success'
+                    : 'bg-white/[0.06] text-muted-foreground/80 hover:bg-white/[0.12] hover:text-foreground'"
+                  @click="toggleAutoEcoPresetApp(preset)"
+                >
+                  {{ isAutoEcoPresetSelected(preset) ? '✓ ' : '+ ' }}{{ preset }}
+                </button>
+              </div>
+              <input
+                v-model="autoEcoAppsText"
+                type="text"
+                placeholder="例如：WeChat.exe, chrome.exe, Discord.exe"
                 class="w-full rounded-lg bg-white/[0.06] px-2.5 py-1.5 text-[11px] text-foreground placeholder:text-muted-foreground/50 focus:outline-none focus:ring-1 focus:ring-primary/60"
               />
             </div>

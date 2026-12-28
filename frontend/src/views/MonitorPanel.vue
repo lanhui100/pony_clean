@@ -40,6 +40,8 @@ const {
   cpuDetail,
   autoTrim,
   powerPlan,
+  autoEco,
+  memoryTrends,
 } = useMonitor()
 
 const props = defineProps<{
@@ -168,10 +170,20 @@ interface DisplayRow extends ProcessRow {
   isGroup: boolean
   count: number
   pids: number[]
+  trendDeltaMb?: number
+  isGrowing?: boolean
+  isAutoThrottled?: boolean
 }
 
 const filtered = computed<DisplayRow[]>(() => {
   const total = summary.value?.mem_total_mb ?? 0
+  const trendMap = new Map<string, { delta_mb: number; is_growing: boolean }>()
+  for (const t of memoryTrends.value) {
+    trendMap.set(t.name.toLowerCase(), { delta_mb: t.delta_mb, is_growing: t.is_growing })
+  }
+  const throttledSet = new Set(
+    (autoEco.value?.throttled_apps ?? []).map((a) => a.toLowerCase()),
+  )
   let rows: DisplayRow[]
 
   if (groupByApp.value) {
@@ -179,6 +191,7 @@ const filtered = computed<DisplayRow[]>(() => {
     for (const p of processes.value) {
       const norm = p.name.toLowerCase()
       const diskIo = (p.disk_read_bps ?? 0) + (p.disk_write_bps ?? 0)
+      const trend = trendMap.get(norm)
       const existing = map.get(norm)
       if (!existing) {
         map.set(norm, {
@@ -189,11 +202,18 @@ const filtered = computed<DisplayRow[]>(() => {
           pids: [p.pid],
           mem_pct: total > 0 ? (p.mem_mb / total) * 100 : 0,
           disk_io: diskIo,
+          private_mb: p.private_mb ?? null,
+          trendDeltaMb: trend?.delta_mb,
+          isGrowing: trend?.is_growing,
+          isAutoThrottled: throttledSet.has(norm),
         })
       } else {
         existing.cpu += p.cpu
         existing.mem_mb += p.mem_mb
         existing.mem_pct = total > 0 ? (existing.mem_mb / total) * 100 : 0
+        if (p.private_mb != null) {
+          existing.private_mb = (existing.private_mb ?? 0) + p.private_mb
+        }
         existing.disk_read_bps = (existing.disk_read_bps ?? 0) + (p.disk_read_bps ?? 0)
         existing.disk_write_bps = (existing.disk_write_bps ?? 0) + (p.disk_write_bps ?? 0)
         existing.disk_io += diskIo
@@ -204,15 +224,22 @@ const filtered = computed<DisplayRow[]>(() => {
     }
     rows = Array.from(map.values())
   } else {
-    rows = processes.value.map(p => ({
-      ...p,
-      key: `pid:${p.pid}`,
-      isGroup: false,
-      count: 1,
-      pids: [p.pid],
-      mem_pct: total > 0 ? (p.mem_mb / total) * 100 : 0,
-      disk_io: (p.disk_read_bps ?? 0) + (p.disk_write_bps ?? 0),
-    }))
+    rows = processes.value.map(p => {
+      const norm = p.name.toLowerCase()
+      const trend = trendMap.get(norm)
+      return {
+        ...p,
+        key: `pid:${p.pid}`,
+        isGroup: false,
+        count: 1,
+        pids: [p.pid],
+        mem_pct: total > 0 ? (p.mem_mb / total) * 100 : 0,
+        disk_io: (p.disk_read_bps ?? 0) + (p.disk_write_bps ?? 0),
+        trendDeltaMb: trend?.delta_mb,
+        isGrowing: trend?.is_growing,
+        isAutoThrottled: throttledSet.has(norm),
+      }
+    })
   }
 
   const q = props.search.trim().toLowerCase()
@@ -604,6 +631,17 @@ onUnmounted(() => {
           <span v-if="autoTrim.trigger_count > 0">已护航 {{ Math.round(autoTrim.total_freed_mb) }}M</span>
           <span v-else>守护 ≥{{ autoTrim.threshold_pct }}%</span>
         </span>
+        <span
+          v-if="autoEco?.enabled && autoEco.rule_count > 0"
+          class="inline-flex items-center gap-1 rounded-md bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary"
+          :title="autoEco.throttled_pids > 0
+            ? `后台自动节能中：${autoEco.throttled_apps.join(', ')}（${autoEco.throttled_pids} 个进程）`
+            : `已配置 ${autoEco.rule_count} 个后台自动节能规则`"
+        >
+          <Leaf class="h-2.5 w-2.5" />
+          <span v-if="autoEco.throttled_pids > 0">节能 {{ autoEco.throttled_pids }}</span>
+          <span v-else>节能 {{ autoEco.rule_count }}项</span>
+        </span>
       </div>
 
       <div
@@ -817,11 +855,23 @@ onUnmounted(() => {
                 >
                   ×{{ p.count }}
                 </span>
+                <span
+                  v-if="p.isGrowing && p.trendDeltaMb"
+                  class="shrink-0 rounded bg-warning/20 px-1 py-0.2 text-[9px] font-medium tabular-nums text-warning"
+                  :title="`近几分钟持续上涨 +${Math.round(p.trendDeltaMb)} MB，建议释放内存或检查后台标签`"
+                >
+                  +{{ Math.round(p.trendDeltaMb) }}M↑
+                </span>
               </span>
               <span :class="['flex-[2.4] whitespace-nowrap text-left tabular-nums', cpuTextColor(p.cpu)]">
                 {{ Math.min(p.cpu, 999).toFixed(1) }}%
               </span>
-              <span :class="['flex-[3.2] whitespace-nowrap text-left tabular-nums', memTextColor(p.mem_pct)]">
+              <span
+                :class="['flex-[3.2] whitespace-nowrap text-left tabular-nums', memTextColor(p.mem_pct)]"
+                :title="p.private_mb != null && p.private_mb > 0
+                  ? `物理工作集 ${fmMem(p.mem_mb)} · 私有提交 ${fmMem(p.private_mb)}`
+                  : `物理工作集 ${fmMem(p.mem_mb)}`"
+              >
                 {{ fmMem(p.mem_mb) }} <span class="text-[10px] text-muted-foreground/70">{{ fmPct(p.mem_pct) }}</span>
               </span>
               <span
@@ -847,8 +897,13 @@ onUnmounted(() => {
                 </button>
                 <button
                   type="button"
-                  class="flex h-4.5 w-4.5 cursor-pointer items-center justify-center rounded-full text-muted-foreground/75 opacity-0 transition-all hover:bg-success/20 hover:text-success group-hover:opacity-100 focus-visible:opacity-100"
-                  :title="`为 ${p.name} 开启 Windows 能效模式（降 CPU/发热）`"
+                  class="flex h-4.5 w-4.5 cursor-pointer items-center justify-center rounded-full transition-all hover:bg-success/20 hover:text-success focus-visible:opacity-100"
+                  :class="p.isAutoThrottled
+                    ? 'bg-success/15 text-success opacity-100'
+                    : 'text-muted-foreground/75 opacity-0 group-hover:opacity-100'"
+                  :title="p.isAutoThrottled
+                    ? `${p.name} 正处于后台自动节能模式（EcoQoS）`
+                    : `为 ${p.name} 开启 Windows 能效模式（降 CPU/发热）`"
                   @click="handleEcoMode(p)"
                 >
                   <Leaf class="h-2.5 w-2.5" />

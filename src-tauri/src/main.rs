@@ -14,7 +14,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, RwLock};
 use tauri::Emitter;
 use tauri::Manager;
-use tauri::menu::{Menu, MenuItem};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
 /// 切换主窗口（胶囊）显示/隐藏，同时隐藏灵动岛
@@ -81,16 +81,110 @@ fn load_tray_icon(app: &tauri::App) -> tauri::Result<tauri::image::Image<'static
 }
 
 fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
+    let trim_now = MenuItem::with_id(app, "trim_now", "一键释放内存", true, None::<&str>)?;
+    let toggle_guard =
+        MenuItem::with_id(app, "toggle_guard", "切换自动内存守护", true, None::<&str>)?;
+    let sep1 = PredefinedMenuItem::separator(app)?;
+    let power_saver =
+        MenuItem::with_id(app, "power_saver", "电源计划：节能模式", true, None::<&str>)?;
+    let power_balanced = MenuItem::with_id(
+        app,
+        "power_balanced",
+        "电源计划：平衡模式",
+        true,
+        None::<&str>,
+    )?;
+    let power_high = MenuItem::with_id(
+        app,
+        "power_high",
+        "电源计划：高性能模式",
+        true,
+        None::<&str>,
+    )?;
+    let sep2 = PredefinedMenuItem::separator(app)?;
     let reset_pos = MenuItem::with_id(app, "reset_pos", "重置胶囊位置", true, None::<&str>)?;
     let show_hide = MenuItem::with_id(app, "toggle", "显示/隐藏", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&reset_pos, &show_hide, &quit])?;
+    let menu = Menu::with_items(
+        app,
+        &[
+            &trim_now,
+            &toggle_guard,
+            &sep1,
+            &power_saver,
+            &power_balanced,
+            &power_high,
+            &sep2,
+            &reset_pos,
+            &show_hide,
+            &quit,
+        ],
+    )?;
 
     let tray = TrayIconBuilder::new()
         .icon(load_tray_icon(app)?)
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
+            "trim_now" => {
+                if let Some(tx) = app.state::<MonitorState>().cmd_tx.clone() {
+                    let app_handle = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let (resp_tx, resp_rx) = tokio::sync::oneshot::channel();
+                        if tx
+                            .send(monitor::MonitorCommand::Trim { resp: resp_tx })
+                            .is_ok()
+                            && let Ok(Ok(res)) = resp_rx.await
+                        {
+                            logging::append_app_log(
+                                "tray",
+                                "info",
+                                &format!(
+                                    "Tray quick trim: freed {:.1} MB ({} procs)",
+                                    res.freed_mb, res.success
+                                ),
+                            );
+                            let _ = app_handle.emit("tray-trim-done", res);
+                        }
+                    });
+                }
+            }
+            "toggle_guard" => {
+                let mut cfg = pony_core::cleaner::load_config();
+                cfg.memory_guard.enabled = !cfg.memory_guard.enabled;
+                let enabled = cfg.memory_guard.enabled;
+                if pony_core::cleaner::save_config(&cfg).is_ok() {
+                    if let Some(ref tx) = app.state::<MonitorState>().cmd_tx {
+                        let _ = tx.send(monitor::MonitorCommand::UpdateMemoryGuard {
+                            config: cfg.memory_guard,
+                        });
+                    }
+                    logging::append_app_log(
+                        "tray",
+                        "info",
+                        &format!("Tray toggled auto memory guard -> {enabled}"),
+                    );
+                }
+            }
+            "power_saver" | "power_balanced" | "power_high" => {
+                let kind = match event.id.as_ref() {
+                    "power_saver" => pony_core::process_ctrl::PowerPlanKind::PowerSaver,
+                    "power_balanced" => pony_core::process_ctrl::PowerPlanKind::Balanced,
+                    _ => pony_core::process_ctrl::PowerPlanKind::HighPerformance,
+                };
+                match pony_core::process_ctrl::set_power_plan(kind) {
+                    Ok(info) => logging::append_app_log(
+                        "tray",
+                        "info",
+                        &format!("Tray switched power plan -> {}", info.label),
+                    ),
+                    Err(e) => logging::append_app_log(
+                        "tray",
+                        "warn",
+                        &format!("Tray switch power plan failed: {e}"),
+                    ),
+                }
+            }
             "toggle" => toggle_main_window(app),
             "reset_pos" => {
                 // 通知前端把胶囊重置到主屏顶部居中（找回跑丢的胶囊）
@@ -247,6 +341,7 @@ fn main() {
             commands::monitor::set_process_priority,
             commands::monitor::get_power_plan,
             commands::monitor::set_power_plan,
+            commands::monitor::set_monitor_active,
             commands::monitor::get_process_icon,
             commands::cleaner::start_scan,
             commands::cleaner::cancel_scan,

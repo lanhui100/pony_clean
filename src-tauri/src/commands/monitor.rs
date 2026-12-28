@@ -173,3 +173,12 @@ pub fn set_power_plan(
 ) -> Result<pony_core::process_ctrl::PowerPlanInfo, String> {
     pony_core::process_ctrl::set_power_plan(kind)
 }
+
+/// 通知后台监控线程当前面板是否处于展开活跃态（收起时自动降频至 5s 并闲置自裁剪工作集）
+#[tauri::command]
+pub fn set_monitor_active(active: bool, state: State<'_, MonitorState>) -> Result<(), String> {
+    if let Some(ref tx) = state.cmd_tx {
+        let _ = tx.send(monitor::MonitorCommand::SetPollingMode { active });
+    }
+    Ok(())
+}

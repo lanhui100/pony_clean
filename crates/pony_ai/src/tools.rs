@@ -39,6 +39,9 @@ pub const TOOL_INSPECT_DIRECTORY_SUMMARY: &str = "inspect_directory_summary";
 
 /// L1/L2 受控写原语名称常量
 pub const TOOL_TRIM_MEMORY: &str = "trim_memory";
+pub const TOOL_TRIM_APP_MEMORY: &str = "trim_app_memory";
+pub const TOOL_SET_PROCESS_EFFICIENCY_MODE: &str = "set_process_efficiency_mode";
+pub const TOOL_SET_POWER_PLAN: &str = "set_power_plan";
 pub const TOOL_CLEAN_SAFE_TARGETS: &str = "clean_safe_targets";
 pub const TOOL_APPLY_DEBLOAT_RULES: &str = "apply_debloat_rules";
 pub const TOOL_SET_STARTUP_ITEM: &str = "set_startup_item";
@@ -121,6 +124,60 @@ pub fn builtin_tools() -> Vec<ToolSpec> {
             parameters: json!({
                 "type": "object",
                 "properties": {},
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: TOOL_TRIM_APP_MEMORY.into(),
+            description: "定向释放指定应用名（如 chrome.exe / Code.exe）全部进程的工作集内存（低风险、不关闭应用）"
+                .into(),
+            tier: ToolTier::L1SafeWrite,
+            reversible: true,
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "app_name": {
+                        "type": "string",
+                        "description": "目标应用进程名（如 chrome.exe / WeChat.exe）"
+                    }
+                },
+                "required": ["app_name"],
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: TOOL_SET_PROCESS_EFFICIENCY_MODE.into(),
+            description: "为指定非核心进程开启或关闭 Windows 能效模式（EcoQoS），降低后台 CPU 与发热"
+                .into(),
+            tier: ToolTier::L1SafeWrite,
+            reversible: true,
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "pid": { "type": "integer", "minimum": 9, "description": "目标进程 PID" },
+                    "expected_name": { "type": "string", "description": "预期进程名（如 WeChat.exe）" },
+                    "enabled": { "type": "boolean", "description": "true 开启能效模式，false 恢复正常调度" }
+                },
+                "required": ["pid", "expected_name", "enabled"],
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: TOOL_SET_POWER_PLAN.into(),
+            description: "切换 Windows 电源计划（power_saver 节能 / balanced 平衡 / high_performance 高性能）"
+                .into(),
+            tier: ToolTier::L1SafeWrite,
+            reversible: true,
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "plan": {
+                        "type": "string",
+                        "enum": ["power_saver", "balanced", "high_performance"],
+                        "description": "目标电源计划"
+                    }
+                },
+                "required": ["plan"],
                 "additionalProperties": false
             }),
         },
@@ -248,12 +305,38 @@ pub fn find_tool(name: &str) -> Option<ToolSpec> {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PlannedOperation {
     TrimMemory,
-    CleanSafeTargets { target_ids: Vec<String> },
-    ApplyDebloatRules { rule_ids: Vec<String> },
-    SetStartupItem { id: String, enabled: bool },
-    SetScheduledTask { id: String, enabled: bool },
-    KillProcess { pid: u32, expected_name: String },
-    UninstallWhitelistedUwp { package_family_name: String },
+    TrimAppMemory {
+        app_name: String,
+    },
+    SetProcessEfficiencyMode {
+        pid: u32,
+        expected_name: String,
+        enabled: bool,
+    },
+    SetPowerPlan {
+        plan: String,
+    },
+    CleanSafeTargets {
+        target_ids: Vec<String>,
+    },
+    ApplyDebloatRules {
+        rule_ids: Vec<String>,
+    },
+    SetStartupItem {
+        id: String,
+        enabled: bool,
+    },
+    SetScheduledTask {
+        id: String,
+        enabled: bool,
+    },
+    KillProcess {
+        pid: u32,
+        expected_name: String,
+    },
+    UninstallWhitelistedUwp {
+        package_family_name: String,
+    },
 }
 
 impl PlannedOperation {
@@ -261,6 +344,32 @@ impl PlannedOperation {
     pub fn parse(tool_name: &str, args: &Value) -> Result<Self, AiError> {
         match tool_name {
             TOOL_TRIM_MEMORY => Ok(PlannedOperation::TrimMemory),
+            TOOL_TRIM_APP_MEMORY => {
+                let app_name = parse_non_empty_string(args, "app_name")?;
+                Ok(PlannedOperation::TrimAppMemory { app_name })
+            }
+            TOOL_SET_PROCESS_EFFICIENCY_MODE => {
+                let pid_u64 = args
+                    .get("pid")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| AiError::PolicyRejected("缺少有效整数 pid".into()))?;
+                let pid = u32::try_from(pid_u64)
+                    .map_err(|_| AiError::PolicyRejected("pid 超出 u32 范围".into()))?;
+                let expected_name = parse_non_empty_string(args, "expected_name")?;
+                let enabled = args
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .ok_or_else(|| AiError::PolicyRejected("缺少布尔字段 enabled".into()))?;
+                Ok(PlannedOperation::SetProcessEfficiencyMode {
+                    pid,
+                    expected_name,
+                    enabled,
+                })
+            }
+            TOOL_SET_POWER_PLAN => {
+                let plan = parse_non_empty_string(args, "plan")?;
+                Ok(PlannedOperation::SetPowerPlan { plan })
+            }
             TOOL_CLEAN_SAFE_TARGETS => {
                 let ids = parse_non_empty_string_list(args, "target_ids")?;
                 Ok(PlannedOperation::CleanSafeTargets { target_ids: ids })
@@ -308,6 +417,9 @@ impl PlannedOperation {
     pub const fn tool_name(&self) -> &'static str {
         match self {
             PlannedOperation::TrimMemory => TOOL_TRIM_MEMORY,
+            PlannedOperation::TrimAppMemory { .. } => TOOL_TRIM_APP_MEMORY,
+            PlannedOperation::SetProcessEfficiencyMode { .. } => TOOL_SET_PROCESS_EFFICIENCY_MODE,
+            PlannedOperation::SetPowerPlan { .. } => TOOL_SET_POWER_PLAN,
             PlannedOperation::CleanSafeTargets { .. } => TOOL_CLEAN_SAFE_TARGETS,
             PlannedOperation::ApplyDebloatRules { .. } => TOOL_APPLY_DEBLOAT_RULES,
             PlannedOperation::SetStartupItem { .. } => TOOL_SET_STARTUP_ITEM,

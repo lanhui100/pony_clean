@@ -316,6 +316,9 @@ pub struct PonyConfig {
     /// 自动内存守护配置（缺失时使用默认安全配置）
     #[serde(default)]
     pub memory_guard: crate::memory::MemoryGuardConfig,
+    /// 自动后台能效模式（Auto EcoQoS）配置（缺失时使用默认配置）
+    #[serde(default)]
+    pub auto_eco: crate::process_ctrl::AutoEcoConfig,
 }
 
 impl Default for PonyConfig {
@@ -333,6 +336,7 @@ impl Default for PonyConfig {
             custom_targets: Vec::new(),
             disk_scan: None,
             memory_guard: crate::memory::MemoryGuardConfig::default(),
+            auto_eco: crate::process_ctrl::AutoEcoConfig::default(),
         }
     }
 }

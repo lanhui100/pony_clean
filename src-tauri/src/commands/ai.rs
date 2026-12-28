@@ -398,6 +398,7 @@ impl CoreReadOnlyExecutor {
                 "mem_total_mb": snap.summary.mem_total_mb.round(),
                 "memory_breakdown": snap.summary.memory_breakdown,
                 "auto_trim": snap.summary.auto_trim,
+                "auto_eco": snap.summary.auto_eco,
                 "power_plan": snap.summary.power_plan,
                 "gpu_usage_pct": snap.summary.gpu_usage_pct,
                 "disk_used_gb": (snap.summary.disk_used_gb * 10.0).round() / 10.0,
@@ -409,6 +410,7 @@ impl CoreReadOnlyExecutor {
                 "net_up_bps": snap.summary.net_up_bps.round(),
                 "process_count": snap.summary.process_count,
             },
+            "memory_trends": snap.summary.memory_trends,
             "top_memory_apps": top_memory_apps,
             "top_processes": top_processes,
         })
@@ -1091,6 +1093,15 @@ fn register_existing_plan(
 fn operation_to_arguments(op: &PlannedOperation) -> Value {
     match op {
         PlannedOperation::TrimMemory => json!({}),
+        PlannedOperation::TrimAppMemory { app_name } => json!({ "app_name": app_name }),
+        PlannedOperation::SetProcessEfficiencyMode {
+            pid,
+            expected_name,
+            enabled,
+        } => {
+            json!({ "pid": pid, "expected_name": expected_name, "enabled": enabled })
+        }
+        PlannedOperation::SetPowerPlan { plan } => json!({ "plan": plan }),
         PlannedOperation::CleanSafeTargets { target_ids } => json!({ "target_ids": target_ids }),
         PlannedOperation::ApplyDebloatRules { rule_ids } => json!({ "rule_ids": rule_ids }),
         PlannedOperation::SetStartupItem { id, enabled } => {
@@ -1202,6 +1213,117 @@ pub async fn ai_approve_plan(
                             "已整理 {} 个进程工作集，释放约 {:.1} MB 物理内存",
                             trim.success, trim.freed_mb
                         ),
+                        snapshot_id: None,
+                    }),
+                    Err(e) => step_results.push(StepExecutionResult {
+                        step_id: step.step_id,
+                        tool_name: step.tool_name,
+                        title: step.title,
+                        success: false,
+                        message: e,
+                        snapshot_id: None,
+                    }),
+                }
+            }
+            PlannedOperation::TrimAppMemory { app_name } => {
+                let res = async {
+                    let cmd_tx = monitor_state
+                        .cmd_tx
+                        .as_ref()
+                        .ok_or_else(|| "Monitor not initialized".to_string())?;
+                    let (resp_tx, resp_rx) = tokio::sync::oneshot::channel();
+                    cmd_tx
+                        .send(pony_core::monitor::MonitorCommand::TrimByName {
+                            name: app_name.clone(),
+                            resp: resp_tx,
+                        })
+                        .map_err(|_| "Monitor channel disconnected".to_string())?;
+                    resp_rx
+                        .await
+                        .map_err(|_| "TrimByName response dropped".to_string())?
+                }
+                .await;
+                match res {
+                    Ok(trim) => step_results.push(StepExecutionResult {
+                        step_id: step.step_id,
+                        tool_name: step.tool_name,
+                        title: step.title,
+                        success: true,
+                        message: format!(
+                            "已整理 {app_name} 的 {} 个进程工作集，释放约 {:.1} MB 物理内存",
+                            trim.success, trim.freed_mb
+                        ),
+                        snapshot_id: None,
+                    }),
+                    Err(e) => step_results.push(StepExecutionResult {
+                        step_id: step.step_id,
+                        tool_name: step.tool_name,
+                        title: step.title,
+                        success: false,
+                        message: e,
+                        snapshot_id: None,
+                    }),
+                }
+            }
+            PlannedOperation::SetProcessEfficiencyMode {
+                pid,
+                expected_name,
+                enabled,
+            } => {
+                let res = async {
+                    let cmd_tx = monitor_state
+                        .cmd_tx
+                        .as_ref()
+                        .ok_or_else(|| "Monitor not initialized".to_string())?;
+                    let (resp_tx, resp_rx) = tokio::sync::oneshot::channel();
+                    cmd_tx
+                        .send(pony_core::monitor::MonitorCommand::SetEfficiencyMode {
+                            pid: *pid,
+                            name: expected_name.clone(),
+                            enabled: *enabled,
+                            resp: resp_tx,
+                        })
+                        .map_err(|_| "Monitor channel disconnected".to_string())?;
+                    resp_rx
+                        .await
+                        .map_err(|_| "SetEfficiencyMode response dropped".to_string())?
+                }
+                .await;
+                match res {
+                    Ok(eco) => step_results.push(StepExecutionResult {
+                        step_id: step.step_id,
+                        tool_name: step.tool_name,
+                        title: step.title,
+                        success: true,
+                        message: eco.message,
+                        snapshot_id: None,
+                    }),
+                    Err(e) => step_results.push(StepExecutionResult {
+                        step_id: step.step_id,
+                        tool_name: step.tool_name,
+                        title: step.title,
+                        success: false,
+                        message: e,
+                        snapshot_id: None,
+                    }),
+                }
+            }
+            PlannedOperation::SetPowerPlan { plan } => {
+                let kind = match plan.as_str() {
+                    "power_saver" => Ok(pony_core::process_ctrl::PowerPlanKind::PowerSaver),
+                    "balanced" => Ok(pony_core::process_ctrl::PowerPlanKind::Balanced),
+                    "high_performance" => {
+                        Ok(pony_core::process_ctrl::PowerPlanKind::HighPerformance)
+                    }
+                    other => Err(format!("不支持的电源计划: {other}")),
+                };
+                match kind.and_then(pony_core::process_ctrl::set_power_plan) {
+                    Ok(info) => step_results.push(StepExecutionResult {
+                        step_id: step.step_id,
+                        tool_name: step.tool_name,
+                        title: step.title,
+                        success: true,
+                        message: format!("已切换系统电源计划为「{}」", info.label),
                         snapshot_id: None,
                     }),
                     Err(e) => step_results.push(StepExecutionResult {
