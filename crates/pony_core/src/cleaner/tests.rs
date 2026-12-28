@@ -255,7 +255,11 @@ fn test_dev_cache_targets_aggregate() {
         .iter()
         .filter(|t| t.category == Category::DevCache)
         .collect();
-    assert_eq!(dev.len(), 5, "dev_cache 目标应为 5 个");
+    assert_eq!(
+        dev.len(),
+        6,
+        "dev_cache 目标应为 6 个（v0.7.0 新增 uv_cache）"
+    );
     for t in &dev {
         assert!(t.aggregate, "{} 应启用聚合模式", t.id);
     }
@@ -365,8 +369,8 @@ fn test_new_targets_resolve() {
     let targets = get_clean_targets();
     assert_eq!(
         targets.len(),
-        54,
-        "should have 54 targets (55 minus recycle_bin, TASK-028 回收站改走 empty_recycle_bin)"
+        60,
+        "should have 60 targets (54 + v0.7.0 深度资源清理 6 项；回收站改走 empty_recycle_bin, TASK-028)"
     );
     // 检查一些特定目标存在
     assert!(targets.iter().any(|t| t.id == "sys_logfiles"));
