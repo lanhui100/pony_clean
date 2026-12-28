@@ -8,6 +8,10 @@
 
 <!-- 合并新变更后在此按类型追加条目：- Added: / - Changed: / - Fixed: / - Removed: / - Security:（中文描述） -->
 
+## [0.7.0] - 2026-12-28
+
+<!-- 合并新变更后在此按类型追加条目：- Added: / - Changed: / - Fixed: / - Removed: / - Security:（中文描述） -->
+
 - Added: 深度内存诊断与自动内存守护（`pony_core::memory`）—— 新增物理内存 / 提交内存（Commit Charge）/ 系统缓存 / 内核分页与非分页池分解与四级压力状态；后台新增 `AutoMemoryGuard` 状态机（连续超阈值且超出冷却期自动释放闲置工作集，自动排除前台活动窗口并支持白名单），设置页新增完整守护参数配置并支持热更新
 - Added: Windows CPU 调度与电源计划管理（`pony_core::process_ctrl`）—— 支持单进程及按应用组定向释放内存、开启 Windows 能效模式（EcoQoS `ProcessPowerThrottling` + 优先级调节）、核心系统进程防误杀守卫，以及监控页一键切换 Windows 电源计划（节能 / 平衡 / 高性能）
 - Added: 监控页新增「按应用聚合 / 按进程展开」视图切换（默认按内存降序聚合 Chrome/Edge/VSCode 等多进程总占用），并增强 AI 操作员 `get_system_snapshot` 的内存分解与 Top 内存应用聚合上下文

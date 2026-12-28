@@ -1,6 +1,6 @@
 {
   "productName": "PonyClean",
-  "version": "0.6.4",
+  "version": "0.7.0",
   "identifier": "com.pony.ponyclean",
   "build": {
     "beforeDevCommand": "npm run dev",
