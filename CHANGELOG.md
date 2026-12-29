@@ -8,6 +8,10 @@
 
 <!-- 合并新变更后在此按类型追加条目：- Added: / - Changed: / - Fixed: / - Removed: / - Security:（中文描述） -->
 
+## [0.9.0] - 2026-12-29
+
+<!-- 合并新变更后在此按类型追加条目：- Added: / - Changed: / - Fixed: / - Removed: / - Security:（中文描述） -->
+
 - Added: 笔记本供电/电池遥测与插电/电池自动切换电源计划（`pony_core::process_ctrl::PowerStatus` / `AutoPowerSwitcher`）—— Windows 原生 `GetSystemPowerStatus` 零子进程采集交流电/电池状态与电量，监控页展示电量与供电徽章，设置页支持配置拔电/插电自动切换目标电源计划并热生效，AI 系统快照同步感知电源状态
 - Added: C 盘系统大块头只读透视（`pony_core::disk::inspect_system_footprint` + `get_system_footprint`）—— 在空间页新增可折叠「系统大块头透视（C 盘）」卡片，带预算上限只读统计 `hiberfil.sys`、`pagefile.sys`、`swapfile.sys`、`Windows.old`、`WinSxS`、`SoftwareDistribution\Download` 与传递优化缓存占用并附安全处置建议
 - Added: 开机自启项关联实时常驻内存占用（`StartupPanel.vue`）—— 自动匹配每个第三方自启项当前在后台运行的总物理内存，展示单条 `常驻 XXX MB` 徽章与已启用自启项总常驻内存合计
