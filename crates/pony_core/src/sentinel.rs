@@ -140,7 +140,7 @@ pub fn is_fullscreen_or_busy() -> bool {
 
     let mut state: i32 = 0;
     let hr = unsafe { SHQueryUserNotificationState(&mut state) };
-    hr == 0 && matches!(state, 2 | 3 | 4)
+    hr == 0 && matches!(state, 2..=4)
 }
 
 /// 非 Windows 平台占位：始终返回 `false`
@@ -640,6 +640,43 @@ pub fn now_epoch_secs() -> u64 {
         .unwrap_or(0)
 }
 
+/// 每日主动唤醒 LLM 的调用预算门控（按天自动重置，防意外消耗 API 额度）
+#[derive(Clone, Debug, Default)]
+pub struct DailyLlmBudget {
+    day_index: u64,
+    used: u32,
+}
+
+impl DailyLlmBudget {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn sync_day(&mut self, epoch_secs: u64) {
+        let today = epoch_secs / 86_400;
+        if self.day_index != today {
+            self.day_index = today;
+            self.used = 0;
+        }
+    }
+
+    /// 尝试消耗 1 次今日主动唤醒额度；若已达 `daily_limit` 返回 `false`
+    pub fn try_consume(&mut self, epoch_secs: u64, daily_limit: u32) -> bool {
+        self.sync_day(epoch_secs);
+        if self.used >= daily_limit {
+            return false;
+        }
+        self.used = self.used.saturating_add(1);
+        true
+    }
+
+    /// 查询今日剩余主动唤醒额度
+    pub fn remaining(&mut self, epoch_secs: u64, daily_limit: u32) -> u32 {
+        self.sync_day(epoch_secs);
+        daily_limit.saturating_sub(self.used)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -770,5 +807,21 @@ mod tests {
         inp.fullscreen_busy = false;
         engine.evaluate(&inp, &mut exec);
         assert!(engine.active_alert().is_none());
+    }
+
+    #[test]
+    fn test_daily_llm_budget_enforces_limit_and_resets_next_day() {
+        let mut budget = DailyLlmBudget::new();
+        let day1 = 1_700_000_000u64;
+        assert!(budget.try_consume(day1, 2));
+        assert!(budget.try_consume(day1 + 60, 2));
+        assert!(!budget.try_consume(day1 + 120, 2));
+        assert_eq!(budget.remaining(day1 + 120, 2), 0);
+
+        // 跨日自动重置
+        let day2 = day1 + 86_400;
+        assert_eq!(budget.remaining(day2, 2), 2);
+        assert!(budget.try_consume(day2, 2));
+        assert_eq!(budget.remaining(day2, 2), 1);
     }
 }

@@ -42,6 +42,8 @@ pub const TOOL_TRIM_MEMORY: &str = "trim_memory";
 pub const TOOL_TRIM_APP_MEMORY: &str = "trim_app_memory";
 pub const TOOL_SET_PROCESS_EFFICIENCY_MODE: &str = "set_process_efficiency_mode";
 pub const TOOL_SET_POWER_PLAN: &str = "set_power_plan";
+pub const TOOL_ADD_AGENT_IGNORE_APP: &str = "add_agent_ignore_app";
+pub const TOOL_ENABLE_AUTO_ECO_FOR_APP: &str = "enable_auto_eco_for_app";
 pub const TOOL_CLEAN_SAFE_TARGETS: &str = "clean_safe_targets";
 pub const TOOL_APPLY_DEBLOAT_RULES: &str = "apply_debloat_rules";
 pub const TOOL_SET_STARTUP_ITEM: &str = "set_startup_item";
@@ -182,6 +184,46 @@ pub fn builtin_tools() -> Vec<ToolSpec> {
             }),
         },
         ToolSpec {
+            name: TOOL_ADD_AGENT_IGNORE_APP.into(),
+            description: "将指定非核心应用加入管家免打扰名单（此后不再对它弹窗或自动降速，可随时移除）"
+                .into(),
+            tier: ToolTier::L1SafeWrite,
+            reversible: true,
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "app_name": {
+                        "type": "string",
+                        "description": "应用进程名（如 obs64.exe / WeChat.exe）"
+                    }
+                },
+                "required": ["app_name"],
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: TOOL_ENABLE_AUTO_ECO_FOR_APP.into(),
+            description: "将指定非核心应用加入或移出「后台自动省电（Auto EcoQoS）」规则"
+                .into(),
+            tier: ToolTier::L1SafeWrite,
+            reversible: true,
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "app_name": {
+                        "type": "string",
+                        "description": "应用进程名（如 WeChat.exe / chrome.exe）"
+                    },
+                    "enabled": {
+                        "type": "boolean",
+                        "description": "true 加入后台自动省电，false 移出规则"
+                    }
+                },
+                "required": ["app_name", "enabled"],
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
             name: TOOL_CLEAN_SAFE_TARGETS.into(),
             description: "清理已在 cleaner 目录登记的 Safe 级别安全垃圾目标".into(),
             tier: ToolTier::L1SafeWrite,
@@ -316,6 +358,13 @@ pub enum PlannedOperation {
     SetPowerPlan {
         plan: String,
     },
+    AddAgentIgnoreApp {
+        app_name: String,
+    },
+    EnableAutoEcoForApp {
+        app_name: String,
+        enabled: bool,
+    },
     CleanSafeTargets {
         target_ids: Vec<String>,
     },
@@ -370,6 +419,18 @@ impl PlannedOperation {
                 let plan = parse_non_empty_string(args, "plan")?;
                 Ok(PlannedOperation::SetPowerPlan { plan })
             }
+            TOOL_ADD_AGENT_IGNORE_APP => {
+                let app_name = parse_non_empty_string(args, "app_name")?;
+                Ok(PlannedOperation::AddAgentIgnoreApp { app_name })
+            }
+            TOOL_ENABLE_AUTO_ECO_FOR_APP => {
+                let app_name = parse_non_empty_string(args, "app_name")?;
+                let enabled = args
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .ok_or_else(|| AiError::PolicyRejected("缺少布尔字段 enabled".into()))?;
+                Ok(PlannedOperation::EnableAutoEcoForApp { app_name, enabled })
+            }
             TOOL_CLEAN_SAFE_TARGETS => {
                 let ids = parse_non_empty_string_list(args, "target_ids")?;
                 Ok(PlannedOperation::CleanSafeTargets { target_ids: ids })
@@ -420,6 +481,8 @@ impl PlannedOperation {
             PlannedOperation::TrimAppMemory { .. } => TOOL_TRIM_APP_MEMORY,
             PlannedOperation::SetProcessEfficiencyMode { .. } => TOOL_SET_PROCESS_EFFICIENCY_MODE,
             PlannedOperation::SetPowerPlan { .. } => TOOL_SET_POWER_PLAN,
+            PlannedOperation::AddAgentIgnoreApp { .. } => TOOL_ADD_AGENT_IGNORE_APP,
+            PlannedOperation::EnableAutoEcoForApp { .. } => TOOL_ENABLE_AUTO_ECO_FOR_APP,
             PlannedOperation::CleanSafeTargets { .. } => TOOL_CLEAN_SAFE_TARGETS,
             PlannedOperation::ApplyDebloatRules { .. } => TOOL_APPLY_DEBLOAT_RULES,
             PlannedOperation::SetStartupItem { .. } => TOOL_SET_STARTUP_ITEM,

@@ -205,3 +205,36 @@ pub fn dismiss_sentinel_alert(
     }
     Ok(())
 }
+
+/// 一键撤销哨兵自动执行的 L1 护航动作（如恢复进程正常调度或恢复平衡电源计划）
+#[tauri::command]
+pub async fn revert_sentinel_action(
+    alert: pony_core::sentinel::SentinelAlert,
+    state: State<'_, MonitorState>,
+) -> Result<String, String> {
+    match alert.action {
+        pony_core::sentinel::SentinelAction::EnableEcoMode { pid, name } => {
+            let cmd_tx = state.cmd_tx.as_ref().ok_or("Monitor not initialized")?;
+            let (resp_tx, resp_rx) = tokio::sync::oneshot::channel();
+            cmd_tx
+                .send(monitor::MonitorCommand::SetEfficiencyMode {
+                    pid,
+                    name: name.clone(),
+                    enabled: false,
+                    resp: resp_tx,
+                })
+                .map_err(|_| "Monitor channel disconnected".to_string())?;
+            let res = resp_rx
+                .await
+                .map_err(|_| "SetEfficiencyMode response dropped".to_string())??;
+            Ok(res.message)
+        }
+        pony_core::sentinel::SentinelAction::SwitchPowerPlan { .. } => {
+            let info = pony_core::process_ctrl::set_power_plan(
+                pony_core::process_ctrl::PowerPlanKind::Balanced,
+            )?;
+            Ok(format!("已恢复为「{}」电源计划", info.label))
+        }
+        _ => Ok("该护航记录无需撤销".into()),
+    }
+}

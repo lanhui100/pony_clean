@@ -320,6 +320,55 @@ impl PolicyGate {
                 })
             }
 
+            PlannedOperation::AddAgentIgnoreApp { app_name } => {
+                if pony_core::process_ctrl::is_protected_process(1000, &app_name) {
+                    return PolicyDecision::Blocked(PolicyViolation {
+                        tool_name: call.name.clone(),
+                        reason_code: PolicyBlockCode::CoreSystemProcess,
+                        message: format!(
+                            "核心系统进程 `{app_name}` 本身受保护，无需加入免打扰列表"
+                        ),
+                    });
+                }
+                PolicyDecision::Allowed(ValidatedAction {
+                    tool_name: call.name.clone(),
+                    tier: ToolTier::L1SafeWrite,
+                    title: format!("将 {app_name} 加入管家免打扰名单"),
+                    description: format!(
+                        "此后管家不再对 `{app_name}` 弹出高占用提醒或自动降速，可在设置页随时移除。"
+                    ),
+                    reversible: true,
+                    requires_uac: false,
+                    operation: PlannedOperation::AddAgentIgnoreApp { app_name },
+                })
+            }
+
+            PlannedOperation::EnableAutoEcoForApp { app_name, enabled } => {
+                if pony_core::process_ctrl::is_protected_process(1000, &app_name) {
+                    return PolicyDecision::Blocked(PolicyViolation {
+                        tool_name: call.name.clone(),
+                        reason_code: PolicyBlockCode::CoreSystemProcess,
+                        message: format!("受保护的系统关键进程 `{app_name}` 禁止加入后台省电规则"),
+                    });
+                }
+                let action_label = if enabled {
+                    "加入后台自动省电规则"
+                } else {
+                    "移出后台自动省电规则"
+                };
+                PolicyDecision::Allowed(ValidatedAction {
+                    tool_name: call.name.clone(),
+                    tier: ToolTier::L1SafeWrite,
+                    title: format!("将 {app_name} {action_label}"),
+                    description: format!(
+                        "更新自动后台节能（EcoQoS）规则：`{app_name}` 切后台自动省电、切回前台秒恢复。"
+                    ),
+                    reversible: true,
+                    requires_uac: false,
+                    operation: PlannedOperation::EnableAutoEcoForApp { app_name, enabled },
+                })
+            }
+
             PlannedOperation::CleanSafeTargets { target_ids } => {
                 let catalog = default_targets();
                 let mut descriptions = Vec::new();

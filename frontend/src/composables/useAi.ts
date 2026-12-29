@@ -12,7 +12,11 @@ import type {
   ProfileProbeInput,
   ProviderPreset,
   SaveAiProfileInput,
+  SentinelAlert,
 } from '../types/ipc'
+
+/** 记录已自动触发过 AI 诊断的哨兵事件 ID，避免重复消耗额度 */
+const diagnosedAlertIds = new Set<string>()
 
 export interface AiChatEntry {
   id: string
@@ -192,6 +196,53 @@ export function useAi() {
     }
   }
 
+  /** 事件驱动：由哨兵异常提醒自动或手动唤醒 LLM 诊断并签发行动单 */
+  async function diagnoseAlert(alert: SentinelAlert, proactive = false): Promise<void> {
+    if (!hasConfiguredProfile.value || sending.value) return
+    if (proactive) {
+      if (diagnosedAlertIds.has(alert.id)) return
+      diagnosedAlertIds.add(alert.id)
+    }
+
+    lastError.value = ''
+    entries.value.push({
+      id: `u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      role: 'user',
+      text: proactive ? `【管家自动诊断】${alert.title}` : `帮我诊断：${alert.title}`,
+      createdAt: Date.now(),
+    })
+
+    sending.value = true
+    try {
+      const outcome = await invoke<PlanningOutcome>('ai_diagnose_alert', {
+        alert,
+        proactive,
+      })
+      entries.value.push({
+        id: `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        role: 'assistant',
+        text: outcome.assistant_text || (outcome.plan ? '已生成待确认行动计划，请核对后执行。' : '诊断完成。'),
+        createdAt: Date.now(),
+        l0CallsUsed: outcome.l0_calls_used,
+        degradedReadOnly: outcome.degraded_read_only,
+        plan: outcome.plan ?? null,
+        planStatus: outcome.plan ? 'pending' : undefined,
+      })
+    } catch (e) {
+      const msg = errMessage(e)
+      lastError.value = msg
+      entries.value.push({
+        id: `e-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        role: 'assistant',
+        text: '',
+        createdAt: Date.now(),
+        error: msg,
+      })
+    } finally {
+      sending.value = false
+    }
+  }
+
   async function cancelPrompt(): Promise<void> {
     try {
       await invoke('ai_cancel')
@@ -287,6 +338,7 @@ export function useAi() {
     testConnection,
     previewRedactedContext,
     sendPrompt,
+    diagnoseAlert,
     cancelPrompt,
     approvePlan,
     rejectPlan,

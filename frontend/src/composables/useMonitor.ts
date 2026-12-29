@@ -291,6 +291,10 @@ export function useMonitor() {
     }
   }
 
+  async function revertSentinelAction(alert: SentinelAlert): Promise<string> {
+    return invoke<string>('revert_sentinel_action', { alert })
+  }
+
   /** 从 exe 路径提取图标，返回 base64 data URL */
   async function getProcessIcon(exePath: string): Promise<string | null> {
     try {
@@ -371,6 +375,7 @@ export function useMonitor() {
     setProcessPriority,
     setPowerPlan,
     dismissSentinelAlert,
+    revertSentinelAction,
     getProcessIcon,
     setAlertThresholds,
     setPaused,

@@ -150,6 +150,7 @@ pub struct AiState {
     active_cancel: Mutex<Option<CancellationToken>>,
     revert_records: Mutex<HashMap<String, PlanRevertRecord>>,
     degraded_profiles: Mutex<HashMap<String, bool>>,
+    proactive_budget: Mutex<pony_core::sentinel::DailyLlmBudget>,
 }
 
 impl Default for AiState {
@@ -167,6 +168,7 @@ impl AiState {
             active_cancel: Mutex::new(None),
             revert_records: Mutex::new(HashMap::new()),
             degraded_profiles: Mutex::new(HashMap::new()),
+            proactive_budget: Mutex::new(pony_core::sentinel::DailyLlmBudget::new()),
         }
     }
 }
@@ -1091,6 +1093,48 @@ fn register_existing_plan(
     issued
 }
 
+/// 事件驱动：收到哨兵异常提醒后，在每日主动预算内自动唤醒 LLM 给出普通人能懂的根因与可执行行动单
+#[tauri::command]
+pub async fn ai_diagnose_alert(
+    alert: pony_core::sentinel::SentinelAlert,
+    proactive: Option<bool>,
+    state: State<'_, AiState>,
+    monitor_state: State<'_, MonitorState>,
+) -> Result<PlanningOutcome, String> {
+    if proactive.unwrap_or(false) {
+        let cfg = cleaner::load_config();
+        let limit = cfg.agent_policy.daily_llm_limit;
+        let allowed = state
+            .proactive_budget
+            .lock()
+            .map_err(|_| "主动预算锁异常".to_string())?
+            .try_consume(pony_core::sentinel::now_epoch_secs(), limit);
+        if !allowed {
+            return Err(format!(
+                "今日主动 AI 诊断已达上限（{limit} 次），已自动切回本地提醒（手动提问不限次）"
+            ));
+        }
+    }
+
+    let app_hint = alert
+        .target_app
+        .as_deref()
+        .map(pony_core::sentinel::friendly_app_name)
+        .unwrap_or_else(|| "无特定软件".into());
+    let prompt = format!(
+        "【管家异常事件】标题：{}；说明：{}；涉及软件：{}。请先查看当前系统快照，用 2-3 句普通人一看就懂的中文解释为什么会这样，并给出最安全、直接的可执行操作方案（优先 L1 可逆低风险操作）。",
+        alert.title, alert.message, app_hint
+    );
+
+    logging::append_ai_audit(&json!({
+        "event": "proactive_diagnose",
+        "alert_id": alert.id,
+        "proactive": proactive.unwrap_or(false),
+    }));
+
+    ai_send_prompt(prompt, None, None, state, monitor_state).await
+}
+
 fn operation_to_arguments(op: &PlannedOperation) -> Value {
     match op {
         PlannedOperation::TrimMemory => json!({}),
@@ -1103,6 +1147,10 @@ fn operation_to_arguments(op: &PlannedOperation) -> Value {
             json!({ "pid": pid, "expected_name": expected_name, "enabled": enabled })
         }
         PlannedOperation::SetPowerPlan { plan } => json!({ "plan": plan }),
+        PlannedOperation::AddAgentIgnoreApp { app_name } => json!({ "app_name": app_name }),
+        PlannedOperation::EnableAutoEcoForApp { app_name, enabled } => {
+            json!({ "app_name": app_name, "enabled": enabled })
+        }
         PlannedOperation::CleanSafeTargets { target_ids } => json!({ "target_ids": target_ids }),
         PlannedOperation::ApplyDebloatRules { rule_ids } => json!({ "rule_ids": rule_ids }),
         PlannedOperation::SetStartupItem { id, enabled } => {
@@ -1327,6 +1375,85 @@ pub async fn ai_approve_plan(
                         message: format!("已切换系统电源计划为「{}」", info.label),
                         snapshot_id: None,
                     }),
+                    Err(e) => step_results.push(StepExecutionResult {
+                        step_id: step.step_id,
+                        tool_name: step.tool_name,
+                        title: step.title,
+                        success: false,
+                        message: e,
+                        snapshot_id: None,
+                    }),
+                }
+            }
+            PlannedOperation::AddAgentIgnoreApp { app_name } => {
+                let mut cfg = cleaner::load_config();
+                if !cfg.agent_policy.is_app_ignored(app_name) {
+                    cfg.agent_policy.ignored_apps.push(app_name.clone());
+                }
+                match cleaner::save_config(&cfg) {
+                    Ok(()) => {
+                        if let Some(ref tx) = monitor_state.cmd_tx {
+                            let _ = tx.send(MonitorCommand::UpdateAgentPolicy {
+                                config: cfg.agent_policy,
+                            });
+                        }
+                        step_results.push(StepExecutionResult {
+                            step_id: step.step_id,
+                            tool_name: step.tool_name,
+                            title: step.title,
+                            success: true,
+                            message: format!("已将 {app_name} 加入管家免打扰名单"),
+                            snapshot_id: None,
+                        });
+                    }
+                    Err(e) => step_results.push(StepExecutionResult {
+                        step_id: step.step_id,
+                        tool_name: step.tool_name,
+                        title: step.title,
+                        success: false,
+                        message: e,
+                        snapshot_id: None,
+                    }),
+                }
+            }
+            PlannedOperation::EnableAutoEcoForApp { app_name, enabled } => {
+                let mut cfg = cleaner::load_config();
+                let target_lower = app_name.trim().to_ascii_lowercase();
+                if *enabled {
+                    if !cfg
+                        .auto_eco
+                        .apps
+                        .iter()
+                        .any(|a| a.trim().to_ascii_lowercase() == target_lower)
+                    {
+                        cfg.auto_eco.apps.push(app_name.clone());
+                    }
+                    cfg.auto_eco.enabled = true;
+                } else {
+                    cfg.auto_eco
+                        .apps
+                        .retain(|a| a.trim().to_ascii_lowercase() != target_lower);
+                }
+                match cleaner::save_config(&cfg) {
+                    Ok(()) => {
+                        if let Some(ref tx) = monitor_state.cmd_tx {
+                            let _ = tx.send(MonitorCommand::UpdateAutoEco {
+                                config: cfg.auto_eco,
+                            });
+                        }
+                        step_results.push(StepExecutionResult {
+                            step_id: step.step_id,
+                            tool_name: step.tool_name,
+                            title: step.title,
+                            success: true,
+                            message: if *enabled {
+                                format!("已将 {app_name} 加入后台自动省电规则")
+                            } else {
+                                format!("已将 {app_name} 移出后台自动省电规则")
+                            },
+                            snapshot_id: None,
+                        });
+                    }
                     Err(e) => step_results.push(StepExecutionResult {
                         step_id: step.step_id,
                         tool_name: step.tool_name,

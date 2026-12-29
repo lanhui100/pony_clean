@@ -15,7 +15,7 @@ const emit = defineEmits<{
   (e: 'open-settings'): void
 }>()
 
-const { recentActivities } = useMonitor()
+const { activeAlert, recentActivities, revertSentinelAction } = useMonitor()
 
 const {
   profiles,
@@ -25,6 +25,7 @@ const {
   entries,
   setActiveProfile,
   sendPrompt,
+  diagnoseAlert,
   cancelPrompt,
   approvePlan,
   rejectPlan,
@@ -34,6 +35,7 @@ const {
 
 const promptInput = ref('')
 const listRef = ref<HTMLElement | null>(null)
+const revertFeedback = ref<Record<string, string>>({})
 
 const QUICK_PROMPTS = [
   '电脑有点卡，帮我看看',
@@ -45,6 +47,25 @@ const QUICK_PROMPTS = [
 const latestActivities = computed(() =>
   [...recentActivities.value].reverse().slice(0, 3),
 )
+
+// 事件驱动：当哨兵捕获新的未自动处理异常且用户已配置大模型时，在每日配额内自动唤醒 AI 诊断
+watch(
+  activeAlert,
+  (alert) => {
+    if (!alert || alert.auto_handled) return
+    if (!hasConfiguredProfile.value || sending.value) return
+    void diagnoseAlert(alert, true)
+  },
+)
+
+async function handleRevertActivity(act: (typeof latestActivities.value)[number]) {
+  try {
+    const msg = await revertSentinelAction(act)
+    revertFeedback.value = { ...revertFeedback.value, [act.id]: `✓ ${msg}` }
+  } catch (e) {
+    revertFeedback.value = { ...revertFeedback.value, [act.id]: `✗ ${e}` }
+  }
+}
 
 const selectedProfileId = computed({
   get: () => activeProfileId.value ?? '',
@@ -147,15 +168,34 @@ function handleKeydown(e: KeyboardEvent) {
         >
           <div class="flex items-center justify-between gap-2 text-[11px]">
             <span class="truncate font-medium text-foreground/90">{{ act.title }}</span>
-            <span
-              class="shrink-0 rounded-full px-1.5 py-px text-[9px] font-medium"
-              :class="act.auto_handled ? 'bg-success/15 text-success' : 'bg-warning/15 text-warning'"
-            >
-              {{ act.auto_handled ? '已自动处理' : '提醒' }}
-            </span>
+            <div class="flex shrink-0 items-center gap-1">
+              <button
+                v-if="act.auto_handled && (act.action.type === 'enable_eco_mode' || act.action.type === 'switch_power_plan')"
+                type="button"
+                class="rounded-md bg-white/[0.08] px-1.5 py-px text-[9px] text-muted-foreground/90 transition-colors hover:bg-white/[0.15] hover:text-foreground"
+                @click="handleRevertActivity(act)"
+              >
+                撤销
+              </button>
+              <button
+                v-else-if="!act.auto_handled && hasConfiguredProfile"
+                type="button"
+                class="rounded-md bg-amber-400/20 px-1.5 py-px text-[9px] font-medium text-amber-200 transition-colors hover:bg-amber-400/30 disabled:opacity-50"
+                :disabled="sending"
+                @click="diagnoseAlert(act, false)"
+              >
+                AI 诊断
+              </button>
+              <span
+                class="rounded-full px-1.5 py-px text-[9px] font-medium"
+                :class="act.auto_handled ? 'bg-success/15 text-success' : 'bg-warning/15 text-warning'"
+              >
+                {{ act.auto_handled ? '已自动处理' : '提醒' }}
+              </span>
+            </div>
           </div>
           <p class="mt-0.5 text-[10px] leading-snug text-muted-foreground/75">
-            {{ act.auto_result || act.message }}
+            {{ revertFeedback[act.id] || act.auto_result || act.message }}
           </p>
         </div>
       </div>
