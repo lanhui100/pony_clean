@@ -46,6 +46,7 @@ import type {
   AppConfig,
   ConnectionTestResult,
   CustomTarget,
+  PowerPlanKind,
   ProtocolKind,
   ProviderKind,
 } from '../types/ipc'
@@ -460,6 +461,16 @@ const autoEcoEnabled = ref(true)
 const autoEcoDelaySecs = ref(30)
 const autoEcoAppsText = ref('')
 
+// 插电 / 电池自动切换电源计划配置
+const AUTO_POWER_PLAN_OPTIONS: { value: PowerPlanKind; label: string }[] = [
+  { value: 'power_saver', label: '节能' },
+  { value: 'balanced', label: '平衡' },
+  { value: 'high_performance', label: '高性能' },
+]
+const autoPowerEnabled = ref(false)
+const autoPowerBatteryPlan = ref<PowerPlanKind>('power_saver')
+const autoPowerAcPlan = ref<PowerPlanKind>('balanced')
+
 function toggleAutoEcoPresetApp(app: string) {
   const list = autoEcoAppsText.value
     .split(/[,，\n]/)
@@ -529,6 +540,11 @@ onMounted(async () => {
       autoEcoEnabled.value = cfg.auto_eco.enabled ?? true
       autoEcoDelaySecs.value = cfg.auto_eco.background_delay_secs ?? 30
       autoEcoAppsText.value = (cfg.auto_eco.apps ?? []).join(', ')
+    }
+    if (cfg.auto_power) {
+      autoPowerEnabled.value = cfg.auto_power.enabled ?? false
+      autoPowerBatteryPlan.value = cfg.auto_power.on_battery_plan ?? 'power_saver'
+      autoPowerAcPlan.value = cfg.auto_power.on_ac_plan ?? 'balanced'
     }
   } catch {
     // 使用默认值
@@ -607,6 +623,11 @@ async function handleSave() {
         .split(/[,，\n]/)
         .map((s) => s.trim())
         .filter(Boolean),
+    }
+    cfg.auto_power = {
+      enabled: autoPowerEnabled.value,
+      on_battery_plan: autoPowerBatteryPlan.value,
+      on_ac_plan: autoPowerAcPlan.value,
     }
     await invoke('set_config', { config: cfg })
     setAlertThresholds(cpuPct.value, memPct.value)
@@ -867,6 +888,55 @@ function categoryLabel(value: string) {
                 placeholder="例如：WeChat.exe, chrome.exe, Discord.exe"
                 class="w-full rounded-lg bg-white/[0.06] px-2.5 py-1.5 text-[11px] text-foreground placeholder:text-muted-foreground/50 focus:outline-none focus:ring-1 focus:ring-primary/60"
               />
+            </div>
+          </template>
+        </div>
+
+        <!-- 插电 / 电池自动切换电源计划 -->
+        <div class="space-y-3 rounded-xl bg-white/[0.03] p-2.5">
+          <div class="flex items-center justify-between gap-3">
+            <div>
+              <p class="text-xs font-medium text-foreground/90">插电 / 电池自动切电源计划</p>
+              <p class="mt-0.5 text-[10px] text-muted-foreground/75">
+                笔记本拔电自动省电续航，插电自动恢复性能（仅供电状态变化时触发）
+              </p>
+            </div>
+            <button
+              type="button"
+              class="relative h-4.5 w-8 shrink-0 rounded-full transition-colors"
+              :class="autoPowerEnabled ? 'bg-success/85' : 'bg-white/15'"
+              role="switch"
+              :aria-checked="autoPowerEnabled"
+              @click="autoPowerEnabled = !autoPowerEnabled"
+            >
+              <span
+                class="absolute top-0.5 h-3.5 w-3.5 rounded-full bg-white shadow transition-all"
+                :class="autoPowerEnabled ? 'left-[16px]' : 'left-0.5'"
+              />
+            </button>
+          </div>
+
+          <template v-if="autoPowerEnabled">
+            <div class="space-y-1">
+              <p class="text-[11px] text-foreground/90">使用电池时自动切换为</p>
+              <div class="rounded-xl bg-white/[0.05] p-0.5">
+                <OptionPicker
+                  :model-value="autoPowerBatteryPlan"
+                  :options="AUTO_POWER_PLAN_OPTIONS"
+                  @update:model-value="(val) => (autoPowerBatteryPlan = val as PowerPlanKind)"
+                />
+              </div>
+            </div>
+
+            <div class="space-y-1">
+              <p class="text-[11px] text-foreground/90">接通电源时自动切换为</p>
+              <div class="rounded-xl bg-white/[0.05] p-0.5">
+                <OptionPicker
+                  :model-value="autoPowerAcPlan"
+                  :options="AUTO_POWER_PLAN_OPTIONS"
+                  @update:model-value="(val) => (autoPowerAcPlan = val as PowerPlanKind)"
+                />
+              </div>
             </div>
           </template>
         </div>

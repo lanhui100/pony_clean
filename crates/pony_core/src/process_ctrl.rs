@@ -664,6 +664,186 @@ impl AutoEcoEngine {
     }
 }
 
+/// 笔记本供电与电池遥测快照（Windows 通过 `GetSystemPowerStatus` 零子进程采集）
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PowerStatus {
+    /// 是否接通交流电：`Some(true)` = 插电，`Some(false)` = 电池供电，`None` = 未知
+    #[serde(default)]
+    pub on_ac_power: Option<bool>,
+    /// 电池剩余电量百分比（0–100；台式机无电池或未知时为 `None`）
+    #[serde(default)]
+    pub battery_pct: Option<u8>,
+    /// 是否正在充电
+    #[serde(default)]
+    pub is_charging: bool,
+    /// 设备是否配备电池
+    #[serde(default)]
+    pub has_battery: bool,
+}
+
+/// 查询当前系统供电来源与电池电量（非 Windows 平台返回未知默认态）
+#[cfg(target_os = "windows")]
+pub fn get_power_status() -> PowerStatus {
+    #[repr(C)]
+    struct SystemPowerStatus {
+        ac_line_status: u8,
+        battery_flag: u8,
+        battery_life_percent: u8,
+        system_status_flag: u8,
+        battery_life_time: u32,
+        battery_full_life_time: u32,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetSystemPowerStatus(lp_system_power_status: *mut SystemPowerStatus) -> i32;
+    }
+
+    let mut raw = SystemPowerStatus {
+        ac_line_status: 255,
+        battery_flag: 255,
+        battery_life_percent: 255,
+        system_status_flag: 0,
+        battery_life_time: u32::MAX,
+        battery_full_life_time: u32::MAX,
+    };
+
+    if unsafe { GetSystemPowerStatus(&mut raw) } == 0 {
+        return PowerStatus::default();
+    }
+
+    let on_ac_power = match raw.ac_line_status {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    };
+    let has_battery = raw.battery_flag != 128 && raw.battery_flag != 255;
+    let is_charging = has_battery && (raw.battery_flag & 8) != 0;
+    let battery_pct = if has_battery && raw.battery_life_percent <= 100 {
+        Some(raw.battery_life_percent)
+    } else {
+        None
+    };
+
+    PowerStatus {
+        on_ac_power,
+        battery_pct,
+        is_charging,
+        has_battery,
+    }
+}
+
+/// 非 Windows 平台占位：返回未知默认态
+#[cfg(not(target_os = "windows"))]
+pub fn get_power_status() -> PowerStatus {
+    PowerStatus::default()
+}
+
+fn default_on_battery_plan() -> PowerPlanKind {
+    PowerPlanKind::PowerSaver
+}
+
+fn default_on_ac_plan() -> PowerPlanKind {
+    PowerPlanKind::Balanced
+}
+
+/// 插电 / 电池自动切换电源计划配置（持久化在 `PonyConfig.auto_power`）
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutoPowerConfig {
+    /// 是否启用插电/电池自动切换（默认 false，避免未经允许覆盖 OEM 电源方案）
+    #[serde(default)]
+    pub enabled: bool,
+    /// 使用电池供电时自动切换的目标计划（默认节能）
+    #[serde(default = "default_on_battery_plan")]
+    pub on_battery_plan: PowerPlanKind,
+    /// 接通交流电源时自动切换的目标计划（默认平衡）
+    #[serde(default = "default_on_ac_plan")]
+    pub on_ac_plan: PowerPlanKind,
+}
+
+impl Default for AutoPowerConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            on_battery_plan: default_on_battery_plan(),
+            on_ac_plan: default_on_ac_plan(),
+        }
+    }
+}
+
+impl AutoPowerConfig {
+    /// 规范化非法计划值，确保目标均为可切换标准 Windows 电源计划
+    pub fn sanitized(&self) -> Self {
+        let normalize = |kind: PowerPlanKind, fallback: PowerPlanKind| match kind {
+            PowerPlanKind::PowerSaver
+            | PowerPlanKind::Balanced
+            | PowerPlanKind::HighPerformance
+            | PowerPlanKind::UltimatePerformance => kind,
+            _ => fallback,
+        };
+        Self {
+            enabled: self.enabled,
+            on_battery_plan: normalize(self.on_battery_plan, PowerPlanKind::PowerSaver),
+            on_ac_plan: normalize(self.on_ac_plan, PowerPlanKind::Balanced),
+        }
+    }
+}
+
+/// 插电 / 电池自动切换电源计划状态机：仅在供电状态跃迁或配置变更后触发一次切换
+#[derive(Debug)]
+pub struct AutoPowerSwitcher {
+    config: AutoPowerConfig,
+    last_ac_state: Option<bool>,
+}
+
+impl AutoPowerSwitcher {
+    pub fn new(config: AutoPowerConfig) -> Self {
+        Self {
+            config: config.sanitized(),
+            last_ac_state: None,
+        }
+    }
+
+    pub fn update_config(&mut self, config: AutoPowerConfig) {
+        self.config = config.sanitized();
+        self.last_ac_state = None;
+    }
+
+    /// 在真实系统监控循环中推进一个周期
+    pub fn tick(&mut self, status: &PowerStatus) -> Option<PowerPlanKind> {
+        self.evaluate_with(status, |kind| set_power_plan(kind).map(|_| ()))
+    }
+
+    /// 纯逻辑状态推进（注入切换回调，便于确定性单测）
+    pub fn evaluate_with<F>(
+        &mut self,
+        status: &PowerStatus,
+        mut apply_plan: F,
+    ) -> Option<PowerPlanKind>
+    where
+        F: FnMut(PowerPlanKind) -> Result<(), String>,
+    {
+        if !self.config.enabled {
+            return None;
+        }
+        let on_ac = status.on_ac_power?;
+        if self.last_ac_state == Some(on_ac) {
+            return None;
+        }
+        let target = if on_ac {
+            self.config.on_ac_plan
+        } else {
+            self.config.on_battery_plan
+        };
+        self.last_ac_state = Some(on_ac);
+        if apply_plan(target).is_ok() {
+            Some(target)
+        } else {
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -831,5 +1011,76 @@ mod tests {
         );
         assert_eq!(restored, vec![(3001, false)]);
         assert_eq!(engine.stats().throttled_pids, 0);
+    }
+
+    #[test]
+    fn test_auto_power_switcher_transitions_only_on_change() {
+        let mut switcher = AutoPowerSwitcher::new(AutoPowerConfig {
+            enabled: true,
+            on_battery_plan: PowerPlanKind::PowerSaver,
+            on_ac_plan: PowerPlanKind::HighPerformance,
+        });
+        let mut applied = Vec::new();
+        let ac = PowerStatus {
+            on_ac_power: Some(true),
+            battery_pct: Some(85),
+            is_charging: true,
+            has_battery: true,
+        };
+        let batt = PowerStatus {
+            on_ac_power: Some(false),
+            battery_pct: Some(80),
+            is_charging: false,
+            has_battery: true,
+        };
+
+        // 首次识别为插电 -> 切高性能
+        assert_eq!(
+            switcher.evaluate_with(&ac, |k| {
+                applied.push(k);
+                Ok(())
+            }),
+            Some(PowerPlanKind::HighPerformance)
+        );
+        // 持续插电 -> 不重复触发
+        assert_eq!(
+            switcher.evaluate_with(&ac, |k| {
+                applied.push(k);
+                Ok(())
+            }),
+            None
+        );
+        // 拔电切电池 -> 切节能
+        assert_eq!(
+            switcher.evaluate_with(&batt, |k| {
+                applied.push(k);
+                Ok(())
+            }),
+            Some(PowerPlanKind::PowerSaver)
+        );
+        assert_eq!(
+            applied,
+            vec![PowerPlanKind::HighPerformance, PowerPlanKind::PowerSaver]
+        );
+    }
+
+    #[test]
+    fn test_auto_power_switcher_disabled_is_noop() {
+        let mut switcher = AutoPowerSwitcher::new(AutoPowerConfig::default());
+        let ac = PowerStatus {
+            on_ac_power: Some(true),
+            battery_pct: Some(100),
+            is_charging: false,
+            has_battery: true,
+        };
+        let mut called = false;
+        assert_eq!(
+            switcher.evaluate_with(&ac, |_| {
+                called = true;
+                Ok(())
+            }),
+            None
+        );
+        assert!(!called);
     }
 }

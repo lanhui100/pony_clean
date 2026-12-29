@@ -40,6 +40,7 @@ const {
   cpuDetail,
   autoTrim,
   powerPlan,
+  powerStatus,
   autoEco,
   memoryTrends,
 } = useMonitor()
@@ -644,10 +645,24 @@ onUnmounted(() => {
         </span>
       </div>
 
-      <div
-        class="inline-flex shrink-0 items-center rounded-lg bg-white/[0.05] p-0.5"
-        title="快速切换 Windows 系统电源计划"
-      >
+      <div class="flex shrink-0 items-center gap-1.5">
+        <span
+          v-if="powerStatus?.has_battery && powerStatus.battery_pct != null"
+          class="inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[10px] font-medium tabular-nums"
+          :class="powerStatus.on_ac_power
+            ? 'bg-success/15 text-success'
+            : (powerStatus.battery_pct <= 20 ? 'bg-destructive/15 text-destructive' : 'bg-white/[0.06] text-muted-foreground/90')"
+          :title="powerStatus.on_ac_power
+            ? (powerStatus.is_charging ? `交流电源充电中（${powerStatus.battery_pct}%）` : `已接通电源（${powerStatus.battery_pct}%）`)
+            : `电池供电中（剩余 ${powerStatus.battery_pct}%）`"
+        >
+          <Zap v-if="powerStatus.on_ac_power" class="h-2.5 w-2.5" />
+          <span>{{ powerStatus.battery_pct }}%</span>
+        </span>
+        <div
+          class="inline-flex shrink-0 items-center rounded-lg bg-white/[0.05] p-0.5"
+          title="快速切换 Windows 系统电源计划"
+        >
         <button
           v-for="opt in POWER_PLAN_OPTIONS"
           :key="opt.kind"
@@ -661,6 +676,7 @@ onUnmounted(() => {
         >
           {{ opt.label }}
         </button>
+        </div>
       </div>
     </div>
 

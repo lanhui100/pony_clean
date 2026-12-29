@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue'
+import { computed, ref, onMounted, onUnmounted } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { AppWindow, Loader2, RefreshCw } from 'lucide-vue-next'
 import { Button } from '../components/ui/button'
 import { Switch } from '../components/ui/switch'
 import { Toast } from '../components/ui/toast'
 import { humanizeInvokeError } from '../lib/humanizeError'
+import { useMonitor } from '../composables/useMonitor'
 
 import type { StartupItem } from '../types/ipc'
 
@@ -16,6 +17,8 @@ const SOURCE_LABELS: Record<StartupItem['source'], string> = {
   folder_machine: '公共启动文件夹',
 }
 
+const { processes } = useMonitor()
+
 const items = ref<StartupItem[]>([])
 const loading = ref(true)
 const errorMsg = ref('')
@@ -25,6 +28,46 @@ const busyKey = ref('')
 const msg = ref('')
 /** 原始错误信息（复制按钮使用）；成功提示或首次操作前为空 */
 const rawError = ref('')
+
+/** 按小写进程名实时汇总当前运行进程的总内存占用（MB） */
+const residentMemByExe = computed<Map<string, number>>(() => {
+  const map = new Map<string, number>()
+  for (const p of processes.value) {
+    const k = p.name.toLowerCase()
+    map.set(k, (map.get(k) ?? 0) + p.mem_mb)
+  }
+  return map
+})
+
+function startupItemMemMb(item: StartupItem): number {
+  const exe = (item.exe_path || '').trim()
+  if (exe) {
+    const base = exe.split(/[\\/]/).pop()?.toLowerCase() ?? ''
+    if (base) {
+      const m = residentMemByExe.value.get(base)
+      if (m && m > 0) return m
+    }
+  }
+  const fallback = `${item.name.trim().toLowerCase()}.exe`
+  return residentMemByExe.value.get(fallback) ?? 0
+}
+
+function formatMemMb(mb: number): string {
+  return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`
+}
+
+const totalEnabledResidentMb = computed(() => {
+  let sum = 0
+  const seen = new Set<string>()
+  for (const item of items.value) {
+    if (!item.enabled) continue
+    const exeKey = (item.exe_path || item.name).split(/[\\/]/).pop()?.toLowerCase() ?? item.name.toLowerCase()
+    if (seen.has(exeKey)) continue
+    seen.add(exeKey)
+    sum += startupItemMemMb(item)
+  }
+  return sum
+})
 
 function keyOf(item: StartupItem) {
   return `${item.source}:${item.name}`
@@ -83,8 +126,17 @@ onUnmounted(() => {})
     <template v-else>
       <!-- ═══ 第三方启动项：边距分区，无背景块（与设置页同风格） ═══ -->
       <section class="space-y-2.5">
-        <div class="flex items-center justify-between">
-          <h3 class="text-[11px] font-semibold text-foreground/85">第三方启动项</h3>
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <h3 class="text-[11px] font-semibold text-foreground/85">第三方启动项</h3>
+            <span
+              v-if="totalEnabledResidentMb >= 10"
+              class="rounded-md bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-warning"
+              title="已启用的第三方自启软件当前在后台占用的总物理内存"
+            >
+              常驻共 {{ formatMemMb(totalEnabledResidentMb) }}
+            </span>
+          </div>
           <Button
             size="icon-sm"
             variant="ghost"
@@ -132,11 +184,18 @@ onUnmounted(() => {})
             />
 
             <div class="min-w-0 flex-1">
-              <p class="truncate text-[11px] text-foreground/90" :title="item.command || item.exe_path">
-                {{ item.name }}
+              <p class="flex items-center gap-1.5 truncate text-[11px] text-foreground/90" :title="item.command || item.exe_path">
+                <span class="truncate">{{ item.name }}</span>
+                <span
+                  v-if="startupItemMemMb(item) >= 10"
+                  class="shrink-0 rounded bg-white/[0.08] px-1 py-px text-[9px] tabular-nums text-warning/90"
+                  :title="`该应用当前在后台常驻占用约 ${formatMemMb(startupItemMemMb(item))} 物理内存`"
+                >
+                  常驻 {{ formatMemMb(startupItemMemMb(item)) }}
+                </span>
                 <span
                   v-if="!item.enabled"
-                  class="ml-1 rounded-full bg-white/10 px-1.5 py-px text-[9px] text-muted-foreground"
+                  class="shrink-0 rounded-full bg-white/10 px-1.5 py-px text-[9px] text-muted-foreground"
                 >已关闭</span>
               </p>
               <p class="truncate text-[10px]" :class="item.enabled ? 'text-muted-foreground/60' : 'text-muted-foreground/40'">

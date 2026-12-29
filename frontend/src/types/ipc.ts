@@ -35,6 +35,13 @@ export interface AutoEcoConfig {
   apps: string[]
 }
 
+/** 插电/电池自动切换电源计划配置 */
+export interface AutoPowerConfig {
+  enabled: boolean
+  on_battery_plan: PowerPlanKind
+  on_ac_plan: PowerPlanKind
+}
+
 /** 统一应用与清理配置（与后端 pony_core::cleaner::PonyConfig 对齐） */
 export interface AppConfig {
   version?: number
@@ -53,6 +60,8 @@ export interface AppConfig {
   memory_guard?: MemoryGuardConfig
   /** 自动后台能效模式配置 */
   auto_eco?: AutoEcoConfig
+  /** 插电/电池自动切换电源计划配置 */
+  auto_power?: AutoPowerConfig
 }
 
 export interface CleanItem {
@@ -214,6 +223,30 @@ export interface AppMemoryTrend {
   is_growing: boolean
 }
 
+/** 当前系统供电来源与电池电量 */
+export interface PowerStatus {
+  on_ac_power?: boolean | null
+  battery_pct?: number | null
+  is_charging: boolean
+  has_battery: boolean
+}
+
+/** 单个系统级大块头空间占用条目（只读透视） */
+export interface SystemFootprintItem {
+  id: string
+  label: string
+  path: string
+  size_bytes: number
+  estimated?: boolean
+  advice: string
+}
+
+/** C 盘系统级大块头只读透视汇总 */
+export interface SystemFootprintSummary {
+  items: SystemFootprintItem[]
+  total_bytes: number
+}
+
 /** 系统资源摘要（含 SPEC-039 与深度 Windows 资源遥测） */
 export interface SystemSummary {
   cpu_total: number
@@ -250,6 +283,8 @@ export interface SystemSummary {
   auto_trim?: AutoTrimStats
   /** 当前 Windows 电源计划 */
   power_plan?: PowerPlanInfo
+  /** 当前系统供电来源与电池电量 */
+  power_status?: PowerStatus
   /** 自动后台能效模式统计 */
   auto_eco?: AutoEcoStats
   /** 持续上涨 / 内存增长显著的应用趋势列表 */

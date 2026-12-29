@@ -351,6 +351,7 @@ fn main() {
             commands::disk::start_user_scan,
             commands::disk::cancel_disk_scan,
             commands::disk::delete_large_files,
+            commands::disk::get_system_footprint,
             commands::window::quit_app,
             commands::window::get_system_idle_ms,
             commands::window::set_capsule_hit_rect,

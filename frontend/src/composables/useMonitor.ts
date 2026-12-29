@@ -11,6 +11,7 @@ import type {
   AppMemoryTrend,
   AutoEcoConfig,
   AutoEcoStats,
+  AutoPowerConfig,
   AutoTrimStats,
   CpuDetail,
   DiskVolumeInfo,
@@ -19,6 +20,7 @@ import type {
   NetQuality,
   PowerPlanInfo,
   PowerPlanKind,
+  PowerStatus,
   ProcessPriority,
   Snapshot as BaseSnapshot,
   SystemSummary as BaseSystemSummary,
@@ -40,6 +42,7 @@ export interface SystemSummary extends BaseSystemSummary {
   disk_volumes?: DiskVolumeInfo[]
   auto_trim?: AutoTrimStats
   power_plan?: PowerPlanInfo
+  power_status?: PowerStatus
   auto_eco?: AutoEcoStats
   memory_trends?: AppMemoryTrend[]
 }
@@ -60,6 +63,7 @@ export type {
   AppMemoryTrend,
   AutoEcoConfig,
   AutoEcoStats,
+  AutoPowerConfig,
   AutoTrimStats,
   CpuDetail,
   DiskVolumeInfo,
@@ -68,6 +72,7 @@ export type {
   NetQuality,
   PowerPlanInfo,
   PowerPlanKind,
+  PowerStatus,
   ProcessPriority,
   TrimResult,
 }
@@ -175,6 +180,7 @@ export function useMonitor() {
   const diskVolumes = computed<DiskVolumeInfo[]>(() => summary.value?.disk_volumes ?? [])
   const autoTrim = computed<AutoTrimStats | null>(() => summary.value?.auto_trim ?? null)
   const powerPlan = computed<PowerPlanInfo | null>(() => summary.value?.power_plan ?? null)
+  const powerStatus = computed<PowerStatus | null>(() => summary.value?.power_status ?? null)
   const autoEco = computed<AutoEcoStats | null>(() => summary.value?.auto_eco ?? null)
   const memoryTrends = computed<AppMemoryTrend[]>(() => summary.value?.memory_trends ?? [])
 
@@ -330,6 +336,7 @@ export function useMonitor() {
     diskVolumes,
     autoTrim,
     powerPlan,
+    powerStatus,
     autoEco,
     memoryTrends,
     killProcess,

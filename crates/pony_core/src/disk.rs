@@ -4,7 +4,7 @@
 //! 定位用户数据中的空间黑洞（大文件、大目录），删除走安全通道
 //! （受保护路径检查 + 审计日志）。
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::path::{Path, PathBuf};
@@ -653,9 +653,215 @@ pub fn delete_large_files(paths: &[PathBuf], scan_root: &Path) -> crate::cleaner
     result
 }
 
+/// 单个系统级大块头空间占用条目（只读透视，不含直接删除操作）
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SystemFootprintItem {
+    /// 唯一标识（如 `hiberfil`、`pagefile`、`winsxs`）
+    pub id: String,
+    /// 面向用户的中文名称
+    pub label: String,
+    /// 绝对路径
+    pub path: String,
+    /// 占用字节数
+    pub size_bytes: u64,
+    /// 是否因遍历预算上限仅统计了部分文件（此时体积为下界估计）
+    #[serde(default)]
+    pub estimated: bool,
+    /// 面向普通用户的简短说明与安全处置建议
+    pub advice: String,
+}
+
+/// C 盘系统级空间大块头只读透视汇总
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct SystemFootprintSummary {
+    pub items: Vec<SystemFootprintItem>,
+    pub total_bytes: u64,
+}
+
+/// 带时间与条目预算上限的只读目录体积统计（防止大型 WinSxS 阻塞扫描）
+fn dir_size_bounded(
+    root: &Path,
+    max_entries: usize,
+    max_duration: std::time::Duration,
+) -> (u64, bool) {
+    let start = std::time::Instant::now();
+    let mut total: u64 = 0;
+    let mut visited: usize = 0;
+    let mut estimated = false;
+    let mut stack = vec![root.to_path_buf()];
+
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            visited += 1;
+            if visited >= max_entries || start.elapsed() >= max_duration {
+                estimated = true;
+                return (total, estimated);
+            }
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+            if ft.is_dir() {
+                stack.push(entry.path());
+            } else if ft.is_file()
+                && let Ok(meta) = entry.metadata()
+            {
+                total = total.saturating_add(meta.len());
+            }
+        }
+    }
+    (total, estimated)
+}
+
+/// 对指定系统盘根目录执行只读系统大块头透视（`inspect_system_footprint` 的可测内核）
+pub fn inspect_system_footprint_in(system_drive: &Path) -> SystemFootprintSummary {
+    let file_specs: &[(&str, &str, &str, &str)] = &[
+        (
+            "hiberfil",
+            "休眠文件 (hiberfil.sys)",
+            "hiberfil.sys",
+            "用于快速启动与休眠；若无需休眠，管理员终端执行 powercfg /h off 可释放",
+        ),
+        (
+            "pagefile",
+            "虚拟内存分页文件 (pagefile.sys)",
+            "pagefile.sys",
+            "高内存占用时的核心安全垫，建议保留由系统自动管理，切勿直接删除",
+        ),
+        (
+            "swapfile",
+            "UWP 交换文件 (swapfile.sys)",
+            "swapfile.sys",
+            "系统用于挂起现代应用的交换文件，由 Windows 自动管理",
+        ),
+    ];
+
+    let dir_specs: &[(&str, &str, &[&str], &str)] = &[
+        (
+            "windows_old",
+            "旧版 Windows 备份 (Windows.old)",
+            &["Windows.old"],
+            "系统大版本升级残留，确认无需回退后可通过 Windows 磁盘清理安全移除",
+        ),
+        (
+            "winsxs",
+            "系统组件存储 (WinSxS)",
+            &["Windows", "WinSxS"],
+            "Windows 更新与组件基线库；可通过管理员执行 DISM /Online /Cleanup-Image /StartComponentCleanup 瘦身",
+        ),
+        (
+            "wu_download",
+            "Windows 更新下载缓存",
+            &["Windows", "SoftwareDistribution", "Download"],
+            "系统更新安装包缓存，更新完成后可安全清理",
+        ),
+        (
+            "delivery_opt",
+            "传递优化缓存 (Delivery Optimization)",
+            &[
+                "Windows",
+                "ServiceProfiles",
+                "NetworkService",
+                "AppData",
+                "Local",
+                "Microsoft",
+                "Windows",
+                "DeliveryOptimization",
+                "Cache",
+            ],
+            "Windows 更新 P2P 分发缓存，可在系统「存储感知」中安全清理",
+        ),
+    ];
+
+    let mut items = Vec::new();
+    let mut total_bytes: u64 = 0;
+
+    for &(id, label, rel, advice) in file_specs {
+        let p = system_drive.join(rel);
+        if let Ok(meta) = std::fs::metadata(&p)
+            && meta.is_file()
+            && meta.len() > 0
+        {
+            let size = meta.len();
+            total_bytes = total_bytes.saturating_add(size);
+            items.push(SystemFootprintItem {
+                id: id.into(),
+                label: label.into(),
+                path: p.to_string_lossy().to_string(),
+                size_bytes: size,
+                estimated: false,
+                advice: advice.into(),
+            });
+        }
+    }
+
+    let dir_budget = std::time::Duration::from_millis(1200);
+    for &(id, label, parts, advice) in dir_specs {
+        let mut p = system_drive.to_path_buf();
+        for seg in parts {
+            p.push(seg);
+        }
+        if p.is_dir() {
+            let (size, estimated) = dir_size_bounded(&p, 40_000, dir_budget);
+            if size > 0 {
+                total_bytes = total_bytes.saturating_add(size);
+                items.push(SystemFootprintItem {
+                    id: id.into(),
+                    label: label.into(),
+                    path: p.to_string_lossy().to_string(),
+                    size_bytes: size,
+                    estimated,
+                    advice: advice.into(),
+                });
+            }
+        }
+    }
+
+    items.sort_by_key(|item| std::cmp::Reverse(item.size_bytes));
+    SystemFootprintSummary { items, total_bytes }
+}
+
+/// 透视当前 Windows 系统盘（默认 `C:\`）系统级大块头空间占用（只读，零删除风险）
+pub fn inspect_system_footprint() -> SystemFootprintSummary {
+    let drive = std::env::var("SystemDrive")
+        .map(|d| {
+            if d.ends_with('\\') {
+                PathBuf::from(d)
+            } else {
+                PathBuf::from(format!("{d}\\"))
+            }
+        })
+        .unwrap_or_else(|_| PathBuf::from(r"C:\"));
+    inspect_system_footprint_in(&drive)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_inspect_system_footprint_in_temp_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("hiberfil.sys"), vec![0u8; 4096]).unwrap();
+        std::fs::write(root.join("pagefile.sys"), vec![0u8; 2048]).unwrap();
+        let winsxs = root.join("Windows").join("WinSxS");
+        std::fs::create_dir_all(&winsxs).unwrap();
+        std::fs::write(winsxs.join("pkg.bin"), vec![0u8; 8192]).unwrap();
+
+        let summary = inspect_system_footprint_in(root);
+        assert_eq!(summary.items.len(), 3);
+        // 应按体积降序排列：WinSxS (8192) -> hiberfil (4096) -> pagefile (2048)
+        assert_eq!(summary.items[0].id, "winsxs");
+        assert_eq!(summary.items[1].id, "hiberfil");
+        assert_eq!(summary.items[2].id, "pagefile");
+        assert_eq!(summary.total_bytes, 4096 + 2048 + 8192);
+    }
 
     #[test]
     fn test_infer_kind() {

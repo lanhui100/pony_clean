@@ -23,6 +23,9 @@ pub fn set_config(
         let _ = tx.send(MonitorCommand::UpdateAutoEco {
             config: config.auto_eco.clone(),
         });
+        let _ = tx.send(MonitorCommand::UpdateAutoPower {
+            config: config.auto_power.clone(),
+        });
     }
     pony_core::startup::set_app_autostart(config.autostart)
 }

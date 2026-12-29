@@ -319,6 +319,9 @@ pub struct PonyConfig {
     /// 自动后台能效模式（Auto EcoQoS）配置（缺失时使用默认配置）
     #[serde(default)]
     pub auto_eco: crate::process_ctrl::AutoEcoConfig,
+    /// 插电/电池自动切换电源计划配置（默认关闭，缺失时使用默认配置）
+    #[serde(default)]
+    pub auto_power: crate::process_ctrl::AutoPowerConfig,
 }
 
 impl Default for PonyConfig {
@@ -337,6 +340,7 @@ impl Default for PonyConfig {
             disk_scan: None,
             memory_guard: crate::memory::MemoryGuardConfig::default(),
             auto_eco: crate::process_ctrl::AutoEcoConfig::default(),
+            auto_power: crate::process_ctrl::AutoPowerConfig::default(),
         }
     }
 }

@@ -720,6 +720,9 @@ pub struct SystemSummary {
     /// 当前 Windows 电源计划
     #[serde(default)]
     pub power_plan: crate::process_ctrl::PowerPlanInfo,
+    /// 当前系统供电来源与电池电量
+    #[serde(default)]
+    pub power_status: crate::process_ctrl::PowerStatus,
     /// 自动后台能效模式（Auto EcoQoS）运行统计
     #[serde(default)]
     pub auto_eco: crate::process_ctrl::AutoEcoStats,
@@ -771,6 +774,9 @@ pub enum MonitorCommand {
     },
     UpdateAutoEco {
         config: crate::process_ctrl::AutoEcoConfig,
+    },
+    UpdateAutoPower {
+        config: crate::process_ctrl::AutoPowerConfig,
     },
     /// 切换监控采样活跃态：`true` = 面板展开（2s 高频）；`false` = 后台静默（5s 降频 + 60s 自身工作集裁剪）
     SetPollingMode {
@@ -989,6 +995,7 @@ fn collect_snapshot(
     let mem_total_mb = memory_breakdown.physical_total_mb;
     let cpu_detail = collect_cpu_detail(system);
     let power_plan = crate::process_ctrl::get_active_power_plan();
+    let power_status = crate::process_ctrl::get_power_status();
 
     history.record(
         cpu_total,
@@ -1062,6 +1069,7 @@ fn collect_snapshot(
         disk_volumes,
         auto_trim: auto_guard.stats(),
         power_plan,
+        power_status,
         auto_eco: auto_eco.stats(),
         memory_trends,
     };
@@ -1109,6 +1117,9 @@ pub fn start(
                 enabled: false,
                 ..crate::process_ctrl::AutoEcoConfig::default()
             });
+        let mut auto_power = crate::process_ctrl::AutoPowerSwitcher::new(
+            crate::process_ctrl::AutoPowerConfig::default(),
+        );
         let mut trend_tracker = AppMemoryTrendTracker::new();
         let mut active_polling = true;
 
@@ -1122,6 +1133,7 @@ pub fn start(
                             &mut system,
                             &mut auto_guard,
                             &mut auto_eco,
+                            &mut auto_power,
                             &mut active_polling,
                         ) {
                             return;
@@ -1168,6 +1180,7 @@ fn handle_command(
     system: &mut sysinfo::System,
     auto_guard: &mut crate::memory::AutoMemoryGuard,
     auto_eco: &mut crate::process_ctrl::AutoEcoEngine,
+    auto_power: &mut crate::process_ctrl::AutoPowerSwitcher,
     active_polling: &mut bool,
 ) -> bool {
     match cmd {
@@ -1244,6 +1257,10 @@ fn handle_command(
             auto_eco.update_config(config);
             false
         }
+        Some(MonitorCommand::UpdateAutoPower { config }) => {
+            auto_power.update_config(config);
+            false
+        }
         Some(MonitorCommand::SetPollingMode { active }) => {
             *active_polling = active;
             false
@@ -1273,6 +1290,7 @@ pub fn start_shared(
         let initial_cfg = crate::cleaner::load_config();
         let mut auto_guard = crate::memory::AutoMemoryGuard::new(initial_cfg.memory_guard);
         let mut auto_eco = crate::process_ctrl::AutoEcoEngine::new(initial_cfg.auto_eco);
+        let mut auto_power = crate::process_ctrl::AutoPowerSwitcher::new(initial_cfg.auto_power);
         let mut trend_tracker = AppMemoryTrendTracker::new();
         let mut active_polling = true;
         let mut inactive_since: Option<Instant> = None;
@@ -1292,6 +1310,7 @@ pub fn start_shared(
                         &mut system,
                         &mut auto_guard,
                         &mut auto_eco,
+                        &mut auto_power,
                         &mut active_polling,
                     ) {
                         return;
@@ -1339,6 +1358,16 @@ pub fn start_shared(
 
             // 自动后台能效模式：切后台超时开启 EcoQoS，切回前台自动恢复正常调度
             auto_eco.tick(&system, crate::memory::get_foreground_pid());
+
+            // 插电/电池自动切换电源计划（仅在供电来源变化时触发）
+            let pwr_status = crate::process_ctrl::get_power_status();
+            if let Some(switched) = auto_power.tick(&pwr_status) {
+                tracing::info!(
+                    ?switched,
+                    on_ac = ?pwr_status.on_ac_power,
+                    "AutoPowerSwitcher switched Windows power plan"
+                );
+            }
 
             let snap = collect_snapshot(
                 &system,
@@ -1438,6 +1467,7 @@ mod tests {
             disk_volumes: vec![],
             auto_trim: crate::memory::AutoTrimStats::default(),
             power_plan: crate::process_ctrl::PowerPlanInfo::default(),
+            power_status: crate::process_ctrl::PowerStatus::default(),
             auto_eco: crate::process_ctrl::AutoEcoStats::default(),
             memory_trends: vec![],
         };
@@ -1459,6 +1489,7 @@ mod tests {
             "disk_volumes",
             "auto_trim",
             "power_plan",
+            "power_status",
             "auto_eco",
             "memory_trends",
         ] {

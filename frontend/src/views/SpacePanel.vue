@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import SpaceConfirmDialogs from '../components/SpaceConfirmDialogs.vue'
 import { formatBytes, fmtDate, fileName, truncatePath } from '../lib/format'
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, onMounted } from 'vue'
+import { invoke } from '@tauri-apps/api/core'
 import {
   ScanSearch, RefreshCw, X, Check, ChevronRight, Loader2, Trash2, TriangleAlert, Zap,
 } from 'lucide-vue-next'
@@ -16,6 +17,7 @@ import { useCleaner, type CleanItem } from '../composables/useCleaner'
 import { useDisk, type LargeFile } from '../composables/useDisk'
 import { useMonitor } from '../composables/useMonitor'
 import { humanizeErrors } from '../lib/humanizeError'
+import type { SystemFootprintSummary } from '../types/ipc'
 
 const emit = defineEmits<{
   (e: 'scan-start'): void
@@ -25,6 +27,26 @@ const emit = defineEmits<{
 /* ═══════════ 磁盘概况 ═══════════ */
 
 const { summary, diskVolumes } = useMonitor()
+
+/* ── C 盘系统大块头只读透视（hiberfil / pagefile / WinSxS / Windows.old） ── */
+const footprint = ref<SystemFootprintSummary | null>(null)
+const footprintLoading = ref(false)
+const footprintOpen = ref(false)
+
+async function loadSystemFootprint() {
+  if (footprintLoading.value) return
+  footprintLoading.value = true
+  try {
+    footprint.value = await invoke<SystemFootprintSummary>('get_system_footprint')
+  } catch {
+    // 非关键透视，失败静默
+  }
+  footprintLoading.value = false
+}
+
+onMounted(() => {
+  loadSystemFootprint()
+})
 
 function diskThreshold(pct: number) {
   if (pct < 65) return 'low'
@@ -568,6 +590,56 @@ const cleanToastMsg = computed(() => {
     <!-- ═══ 主内容滚动区：柔和毛玻璃卡片分组 ═══ -->
     <ScrollArea class="scrollbar-none flex-1">
       <div class="space-y-2.5 pb-2">
+        <!-- ─── 系统级大块头只读透视（hiberfil / pagefile / WinSxS / Windows.old） ─── -->
+        <section
+          v-if="footprint && footprint.items.length > 0"
+          class="rounded-2xl bg-white/[0.045] p-3 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
+        >
+          <Collapsible v-model:open="footprintOpen">
+            <div class="flex items-center justify-between gap-2">
+              <CollapsibleTrigger
+                class="flex min-w-0 flex-1 items-center gap-1.5 text-left text-xs font-semibold text-foreground/95"
+              >
+                <ChevronRight
+                  class="h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform"
+                  :class="{ 'rotate-90': footprintOpen }"
+                />
+                <span class="truncate">系统大块头透视（C 盘）</span>
+                <span class="shrink-0 rounded-md bg-white/[0.07] px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-warning/90">
+                  约 {{ formatBytes(footprint.total_bytes) }}
+                </span>
+              </CollapsibleTrigger>
+              <button
+                type="button"
+                class="rounded-md p-1 text-muted-foreground/75 transition-colors hover:bg-white/[0.08] hover:text-foreground disabled:opacity-50"
+                :disabled="footprintLoading"
+                title="重新统计系统大块头占用"
+                @click="loadSystemFootprint"
+              >
+                <RefreshCw class="h-3 w-3" :class="{ 'animate-spin': footprintLoading }" />
+              </button>
+            </div>
+            <CollapsibleContent class="mt-2 space-y-1.5 border-t border-white/[0.06] pt-2">
+              <div
+                v-for="item in footprint.items"
+                :key="item.id"
+                class="rounded-xl bg-white/[0.03] px-2.5 py-1.5"
+                :title="item.path"
+              >
+                <div class="flex items-center justify-between gap-2 text-[11px]">
+                  <span class="truncate font-medium text-foreground/90">{{ item.label }}</span>
+                  <span class="shrink-0 font-semibold tabular-nums text-foreground/90">
+                    {{ item.estimated ? '≥ ' : '' }}{{ formatBytes(item.size_bytes) }}
+                  </span>
+                </div>
+                <p class="mt-0.5 text-[10px] leading-snug text-muted-foreground/75">
+                  {{ item.advice }}
+                </p>
+              </div>
+            </CollapsibleContent>
+          </Collapsible>
+        </section>
+
         <!-- ─── 卡片 1：垃圾清理 ─── -->
         <section
           class="rounded-2xl bg-white/[0.045] p-3.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"

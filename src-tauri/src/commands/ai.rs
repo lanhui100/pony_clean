@@ -400,6 +400,7 @@ impl CoreReadOnlyExecutor {
                 "auto_trim": snap.summary.auto_trim,
                 "auto_eco": snap.summary.auto_eco,
                 "power_plan": snap.summary.power_plan,
+                "power_status": snap.summary.power_status,
                 "gpu_usage_pct": snap.summary.gpu_usage_pct,
                 "disk_used_gb": (snap.summary.disk_used_gb * 10.0).round() / 10.0,
                 "disk_total_gb": (snap.summary.disk_total_gb * 10.0).round() / 10.0,

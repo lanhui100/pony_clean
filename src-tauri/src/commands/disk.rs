@@ -136,3 +136,11 @@ pub async fn delete_large_files(
         .map_err(|e| e.to_string())?;
     Ok(inner)
 }
+
+/// 透视系统盘大块头占用（休眠文件 / 分页文件 / Windows.old / WinSxS 等，严格只读）
+#[tauri::command]
+pub async fn get_system_footprint() -> Result<disk::SystemFootprintSummary, String> {
+    tokio::task::spawn_blocking(disk::inspect_system_footprint)
+        .await
+        .map_err(|e| e.to_string())
+}
