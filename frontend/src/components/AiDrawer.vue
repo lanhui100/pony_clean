@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { invoke } from '@tauri-apps/api/core'
 import {
   Loader2,
   Orbit,
@@ -9,13 +10,61 @@ import {
 } from 'lucide-vue-next'
 import AiActionPlanCard from './AiActionPlanCard.vue'
 import { useAi } from '../composables/useAi'
-import { useMonitor } from '../composables/useMonitor'
+import { useMonitor, type ScenePreset } from '../composables/useMonitor'
+import type { AppConfig } from '../types/ipc'
 
 const emit = defineEmits<{
   (e: 'open-settings'): void
 }>()
 
-const { activeAlert, recentActivities, revertSentinelAction } = useMonitor()
+const { activeAlert, recentActivities, healthCheckup, revertSentinelAction } = useMonitor()
+
+const SCENE_OPTIONS: { id: ScenePreset; label: string; tip: string }[] = [
+  { id: 'office_saver', label: '办公省电', tip: '自动省电托管 + 内存护航 85% + 节能计划' },
+  { id: 'creator_perf', label: '高性能创作', tip: '高性能计划 + 仅提醒不打断创作' },
+  { id: 'gaming_dnd', label: '游戏免打扰', tip: '高性能计划 + 静默免打扰防掉帧' },
+]
+const activeScene = ref<ScenePreset | null>(null)
+const switchingScene = ref(false)
+const sceneMsg = ref('')
+let sceneTimer: ReturnType<typeof setTimeout> | null = null
+
+async function handleSelectScene(preset: ScenePreset) {
+  if (switchingScene.value) return
+  switchingScene.value = true
+  try {
+    const cfg = await invoke<AppConfig>('apply_scene_preset', { preset })
+    activeScene.value = cfg.active_scene ?? preset
+    const found = SCENE_OPTIONS.find((s) => s.id === preset)
+    sceneMsg.value = `✓ 已切换至「${found?.label ?? preset}」`
+  } catch (e) {
+    sceneMsg.value = `✗ ${e}`
+  } finally {
+    switchingScene.value = false
+    if (sceneTimer) clearTimeout(sceneTimer)
+    sceneTimer = setTimeout(() => { sceneMsg.value = '' }, 2500)
+  }
+}
+
+function handleAiOptimizeCheckup() {
+  const hc = healthCheckup.value
+  if (!hc || !hasConfiguredProfile.value || sending.value) return
+  const tipPart = hc.tips.length > 0 ? `问题提示：${hc.tips.join('；')}。` : ''
+  void sendPrompt(`当前电脑体检 ${hc.score} 分（${hc.headline}）。${tipPart}请帮我排查原因并给出安全可执行的优化方案。`)
+}
+
+onMounted(async () => {
+  try {
+    const cfg = await invoke<AppConfig>('get_config')
+    activeScene.value = cfg.active_scene ?? null
+  } catch {
+    // 忽略初始读取失败
+  }
+})
+
+onUnmounted(() => {
+  if (sceneTimer) clearTimeout(sceneTimer)
+})
 
 const {
   profiles,
@@ -152,6 +201,75 @@ function handleKeydown(e: KeyboardEvent) {
       data-drag-ignore
       class="scrollbar-none flex-1 space-y-3 overflow-y-auto px-0.5 py-1"
     >
+      <!-- 实时电脑体检卡（零 Token 本地评分，未配模型也能看到） -->
+      <div
+        v-if="healthCheckup && healthCheckup.score > 0"
+        class="rounded-2xl bg-white/[0.04] p-2.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
+      >
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex min-w-0 items-center gap-2">
+            <span
+              class="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl text-xs font-bold tabular-nums"
+              :class="
+                healthCheckup.grade === 'good'
+                  ? 'bg-success/15 text-success'
+                  : healthCheckup.grade === 'fair'
+                    ? 'bg-warning/15 text-warning'
+                    : 'bg-destructive/15 text-destructive'
+              "
+            >
+              {{ healthCheckup.score }}
+            </span>
+            <div class="min-w-0">
+              <p class="truncate text-[11px] font-medium text-foreground/95">
+                {{ healthCheckup.headline }}
+              </p>
+              <p
+                v-if="healthCheckup.tips.length > 0"
+                class="truncate text-[10px] text-muted-foreground/75"
+                :title="healthCheckup.tips.join(' · ')"
+              >
+                {{ healthCheckup.tips.slice(0, 2).join(' · ') }}
+              </p>
+            </div>
+          </div>
+          <button
+            v-if="hasConfiguredProfile && healthCheckup.score < 90"
+            type="button"
+            class="shrink-0 rounded-lg bg-amber-400/20 px-2 py-1 text-[10px] font-medium text-amber-200 transition-colors hover:bg-amber-400/30 disabled:opacity-50"
+            :disabled="sending"
+            @click="handleAiOptimizeCheckup"
+          >
+            AI 优化
+          </button>
+        </div>
+      </div>
+
+      <!-- 一键场景切换条 -->
+      <div class="space-y-1">
+        <div class="grid grid-cols-3 gap-1.5">
+          <button
+            v-for="opt in SCENE_OPTIONS"
+            :key="opt.id"
+            type="button"
+            class="rounded-xl px-2 py-1.5 text-[10px] font-medium transition-all active:scale-[0.98] disabled:opacity-50"
+            :class="
+              activeScene === opt.id
+                ? 'bg-amber-400/20 text-amber-100 ring-1 ring-amber-300/30'
+                : 'bg-white/[0.045] text-muted-foreground/90 hover:bg-white/[0.08] hover:text-foreground'
+            "
+            :disabled="switchingScene"
+            :title="opt.tip"
+            @click="handleSelectScene(opt.id)"
+          >
+            {{ opt.label }}
+          </button>
+        </div>
+        <p v-if="sceneMsg" class="px-1 text-[10px] text-amber-200/85">
+          {{ sceneMsg }}
+        </p>
+      </div>
+
       <!-- 近期管家护航动态（不依赖大模型也能展示本地哨兵护航记录） -->
       <div
         v-if="latestActivities.length > 0"

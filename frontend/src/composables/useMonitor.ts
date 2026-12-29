@@ -18,12 +18,14 @@ import type {
   CpuDetail,
   DiskVolumeInfo,
   EcoQosResult,
+  HealthCheckup,
   MemoryBreakdown,
   NetQuality,
   PowerPlanInfo,
   PowerPlanKind,
   PowerStatus,
   ProcessPriority,
+  ScenePreset,
   SentinelAction,
   SentinelAlert,
   Snapshot as BaseSnapshot,
@@ -51,6 +53,7 @@ export interface SystemSummary extends BaseSystemSummary {
   memory_trends?: AppMemoryTrend[]
   active_alert?: SentinelAlert | null
   recent_activities?: SentinelAlert[]
+  health_checkup?: HealthCheckup
 }
 
 /** SPEC-039 扩展进程快照类型（新增进程级磁盘读写速率 B/s 与私有提交内存） */
@@ -76,12 +79,14 @@ export type {
   CpuDetail,
   DiskVolumeInfo,
   EcoQosResult,
+  HealthCheckup,
   MemoryBreakdown,
   NetQuality,
   PowerPlanInfo,
   PowerPlanKind,
   PowerStatus,
   ProcessPriority,
+  ScenePreset,
   SentinelAction,
   SentinelAlert,
   TrimResult,
@@ -195,6 +200,7 @@ export function useMonitor() {
   const memoryTrends = computed<AppMemoryTrend[]>(() => summary.value?.memory_trends ?? [])
   const activeAlert = computed<SentinelAlert | null>(() => summary.value?.active_alert ?? null)
   const recentActivities = computed<SentinelAlert[]>(() => summary.value?.recent_activities ?? [])
+  const healthCheckup = computed<HealthCheckup | null>(() => summary.value?.health_checkup ?? null)
 
   async function fetch() {
     try {
@@ -367,6 +373,7 @@ export function useMonitor() {
     memoryTrends,
     activeAlert,
     recentActivities,
+    healthCheckup,
     killProcess,
     trimMemory,
     trimProcess,

@@ -735,6 +735,9 @@ pub struct SystemSummary {
     /// 最近 20 条管家护航/提醒动态（供 AI 管家首页展示）
     #[serde(default)]
     pub recent_activities: Vec<crate::sentinel::SentinelAlert>,
+    /// 零延迟实时电脑健康分体检摘要
+    #[serde(default)]
+    pub health_checkup: crate::sentinel::HealthCheckup,
 }
 
 /// 完整快照：系统摘要 + 进程列表（按 CPU 降序）
@@ -1111,6 +1114,15 @@ fn collect_snapshot(
         sentinel.evaluate(&input, &mut exec);
     }
 
+    let growing_count = memory_trends.iter().filter(|t| t.is_growing).count();
+    let health_checkup = crate::sentinel::compute_health_checkup(
+        cpu_total,
+        memory_breakdown.physical_used_pct,
+        memory_breakdown.commit_used_pct,
+        disk_free_gb,
+        growing_count,
+    );
+
     let summary = SystemSummary {
         cpu_total,
         mem_used_mb,
@@ -1139,6 +1151,7 @@ fn collect_snapshot(
         memory_trends,
         active_alert: sentinel.active_alert(),
         recent_activities: sentinel.recent_activities(),
+        health_checkup,
     };
 
     sort_processes(&mut processes);
@@ -1560,6 +1573,7 @@ mod tests {
             memory_trends: vec![],
             active_alert: None,
             recent_activities: vec![],
+            health_checkup: crate::sentinel::HealthCheckup::default(),
         };
         let v = serde_json::to_value(&s).unwrap();
         for key in [
@@ -1584,6 +1598,7 @@ mod tests {
             "memory_trends",
             "active_alert",
             "recent_activities",
+            "health_checkup",
         ] {
             assert!(v.get(key).is_some(), "missing key {key}");
         }

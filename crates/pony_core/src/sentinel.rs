@@ -677,6 +677,159 @@ impl DailyLlmBudget {
     }
 }
 
+/// 面向普通用户的一键场景模式包
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScenePreset {
+    /// 办公省电：省心自动托管 + 内存守护 85% + 后台自动节能 + 节能电源计划
+    OfficeSaver,
+    /// 高性能创作：仅提醒不打断 + 内存守护 90%（护前台）+ 高性能电源计划
+    CreatorPerf,
+    /// 游戏免打扰：静默勿扰 + 全屏免打扰 + 暂停自动整理/节能防掉帧 + 高性能电源计划
+    GamingDnd,
+}
+
+impl ScenePreset {
+    /// 面向用户的中文名称
+    pub const fn display_zh(self) -> &'static str {
+        match self {
+            Self::OfficeSaver => "办公省电",
+            Self::CreatorPerf => "高性能创作",
+            Self::GamingDnd => "游戏免打扰",
+        }
+    }
+}
+
+/// 将一键场景模式应用到统一配置，返回需要同步切换的目标 Windows 电源计划
+pub fn apply_scene_preset_to_config(
+    preset: ScenePreset,
+    cfg: &mut crate::cleaner::PonyConfig,
+) -> crate::process_ctrl::PowerPlanKind {
+    cfg.active_scene = Some(preset);
+    match preset {
+        ScenePreset::OfficeSaver => {
+            cfg.agent_policy.mode = AgentAutonomyMode::AutoSafe;
+            cfg.agent_policy.fullscreen_dnd = true;
+            cfg.memory_guard.enabled = true;
+            cfg.memory_guard.threshold_pct = 85;
+            cfg.memory_guard.exclude_foreground = true;
+            cfg.auto_eco.enabled = true;
+            cfg.auto_eco.background_delay_secs = 30;
+            if cfg.auto_eco.apps.is_empty() {
+                cfg.auto_eco.apps = vec![
+                    "WeChat.exe".into(),
+                    "msedge.exe".into(),
+                    "chrome.exe".into(),
+                ];
+            }
+            crate::process_ctrl::PowerPlanKind::PowerSaver
+        }
+        ScenePreset::CreatorPerf => {
+            cfg.agent_policy.mode = AgentAutonomyMode::NotifyOnly;
+            cfg.agent_policy.fullscreen_dnd = true;
+            cfg.memory_guard.enabled = true;
+            cfg.memory_guard.threshold_pct = 90;
+            cfg.memory_guard.exclude_foreground = true;
+            cfg.auto_eco.enabled = false;
+            crate::process_ctrl::PowerPlanKind::HighPerformance
+        }
+        ScenePreset::GamingDnd => {
+            cfg.agent_policy.mode = AgentAutonomyMode::Silent;
+            cfg.agent_policy.fullscreen_dnd = true;
+            cfg.memory_guard.enabled = false;
+            cfg.auto_eco.enabled = false;
+            crate::process_ctrl::PowerPlanKind::HighPerformance
+        }
+    }
+}
+
+/// 零延迟实时电脑健康体检报告（0–100 分 + 一句话人话结论 + 最多 3 条建议）
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct HealthCheckup {
+    pub score: u8,
+    /// 等级：`good` / `fair` / `poor`
+    pub grade: String,
+    pub headline: String,
+    #[serde(default)]
+    pub tips: Vec<String>,
+}
+
+/// 基于当前系统指标零开销计算实时健康分与普通人能懂的建议
+pub fn compute_health_checkup(
+    cpu_pct: f32,
+    mem_pct: f32,
+    commit_pct: f32,
+    disk_c_free_gb: f64,
+    growing_apps: usize,
+) -> HealthCheckup {
+    let mut score: i32 = 100;
+    let mut tips = Vec::new();
+
+    if mem_pct >= 90.0 || commit_pct >= 92.0 {
+        score -= 35;
+        tips.push(format!(
+            "内存占用已达 {:.0}%，建议立即一键加速释放后台内存",
+            mem_pct
+        ));
+    } else if mem_pct >= 80.0 || commit_pct >= 85.0 {
+        score -= 18;
+        tips.push(format!(
+            "内存偏紧（{:.0}%），可关闭闲置浏览器标签或开启后台省电",
+            mem_pct
+        ));
+    } else if mem_pct >= 70.0 {
+        score -= 6;
+    }
+
+    if cpu_pct >= 80.0 {
+        score -= 20;
+        tips.push(format!(
+            "处理器负载偏高（{:.0}%），注意是否有后台软件持续发热",
+            cpu_pct
+        ));
+    } else if cpu_pct >= 55.0 {
+        score -= 8;
+    }
+
+    if disk_c_free_gb > 0.0 && disk_c_free_gb < 15.0 {
+        score -= 22;
+        tips.push(format!(
+            "C 盘剩余空间仅 {:.1} GB，建议去「空间」页安全清理垃圾",
+            disk_c_free_gb
+        ));
+    } else if disk_c_free_gb > 0.0 && disk_c_free_gb < 30.0 {
+        score -= 8;
+        tips.push(format!(
+            "C 盘剩余 {:.1} GB，可定期清理临时文件与着色器缓存",
+            disk_c_free_gb
+        ));
+    }
+
+    if growing_apps > 0 {
+        score -= (growing_apps as i32 * 6).min(15);
+        tips.push(format!(
+            "检测到 {growing_apps} 个软件内存持续上涨，建议帮它瘦身"
+        ));
+    }
+
+    let final_score = score.clamp(10, 100) as u8;
+    let (grade, headline) = if final_score >= 85 {
+        ("good", "电脑状态很轻松，运行流畅")
+    } else if final_score >= 65 {
+        ("fair", "整体平稳，有几项小优化可以让它更轻快")
+    } else {
+        ("poor", "当前资源压力偏高，建议立即让管家帮您减负")
+    };
+
+    tips.truncate(3);
+    HealthCheckup {
+        score: final_score,
+        grade: grade.into(),
+        headline: headline.into(),
+        tips,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -823,5 +976,39 @@ mod tests {
         assert_eq!(budget.remaining(day2, 2), 2);
         assert!(budget.try_consume(day2, 2));
         assert_eq!(budget.remaining(day2, 2), 1);
+    }
+
+    #[test]
+    fn test_scene_presets_apply_expected_policies() {
+        let mut cfg = crate::cleaner::PonyConfig::default();
+
+        let p1 = apply_scene_preset_to_config(ScenePreset::OfficeSaver, &mut cfg);
+        assert_eq!(p1, PowerPlanKind::PowerSaver);
+        assert_eq!(cfg.agent_policy.mode, AgentAutonomyMode::AutoSafe);
+        assert!(cfg.auto_eco.enabled);
+        assert!(!cfg.auto_eco.apps.is_empty());
+
+        let p2 = apply_scene_preset_to_config(ScenePreset::CreatorPerf, &mut cfg);
+        assert_eq!(p2, PowerPlanKind::HighPerformance);
+        assert_eq!(cfg.agent_policy.mode, AgentAutonomyMode::NotifyOnly);
+        assert!(!cfg.auto_eco.enabled);
+        assert_eq!(cfg.memory_guard.threshold_pct, 90);
+
+        let p3 = apply_scene_preset_to_config(ScenePreset::GamingDnd, &mut cfg);
+        assert_eq!(p3, PowerPlanKind::HighPerformance);
+        assert_eq!(cfg.agent_policy.mode, AgentAutonomyMode::Silent);
+        assert!(!cfg.memory_guard.enabled);
+    }
+
+    #[test]
+    fn test_compute_health_checkup_grades() {
+        let good = compute_health_checkup(15.0, 48.0, 52.0, 120.0, 0);
+        assert!(good.score >= 85);
+        assert_eq!(good.grade, "good");
+
+        let poor = compute_health_checkup(85.0, 93.0, 94.0, 9.0, 2);
+        assert!(poor.score < 65);
+        assert_eq!(poor.grade, "poor");
+        assert!(!poor.tips.is_empty());
     }
 }

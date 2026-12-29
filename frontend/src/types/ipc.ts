@@ -45,6 +45,9 @@ export interface AutoPowerConfig {
 /** 管家自主权三档模式 */
 export type AgentAutonomyMode = 'auto_safe' | 'notify_only' | 'silent'
 
+/** 一键场景模式包 */
+export type ScenePreset = 'office_saver' | 'creator_perf' | 'gaming_dnd'
+
 /** 主动桌面管家策略配置 */
 export interface AgentPolicyConfig {
   mode: AgentAutonomyMode
@@ -75,6 +78,8 @@ export interface AppConfig {
   auto_power?: AutoPowerConfig
   /** 主动桌面管家三档策略配置 */
   agent_policy?: AgentPolicyConfig
+  /** 当前激活的一键场景模式 */
+  active_scene?: ScenePreset | null
 }
 
 export interface CleanItem {
@@ -291,6 +296,14 @@ export interface SentinelAlert {
   created_epoch_secs: number
 }
 
+/** 零延迟实时电脑健康体检报告 */
+export interface HealthCheckup {
+  score: number
+  grade: 'good' | 'fair' | 'poor' | string
+  headline: string
+  tips: string[]
+}
+
 /** 系统资源摘要（含 SPEC-039 与深度 Windows 资源遥测） */
 export interface SystemSummary {
   cpu_total: number
@@ -337,6 +350,8 @@ export interface SystemSummary {
   active_alert?: SentinelAlert | null
   /** 最近 20 条管家护航/提醒动态 */
   recent_activities?: SentinelAlert[]
+  /** 零延迟实时电脑健康体检报告 */
+  health_checkup?: HealthCheckup
 }
 
 /** 进程快照（含 SPEC-039 进程级磁盘读写速率 B/s 与私有提交内存） */

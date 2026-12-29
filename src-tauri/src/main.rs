@@ -85,6 +85,13 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     let toggle_guard =
         MenuItem::with_id(app, "toggle_guard", "切换自动内存守护", true, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
+    let scene_office =
+        MenuItem::with_id(app, "scene_office", "场景：办公省电", true, None::<&str>)?;
+    let scene_creator =
+        MenuItem::with_id(app, "scene_creator", "场景：高性能创作", true, None::<&str>)?;
+    let scene_gaming =
+        MenuItem::with_id(app, "scene_gaming", "场景：游戏免打扰", true, None::<&str>)?;
+    let sep_scene = PredefinedMenuItem::separator(app)?;
     let power_saver =
         MenuItem::with_id(app, "power_saver", "电源计划：节能模式", true, None::<&str>)?;
     let power_balanced = MenuItem::with_id(
@@ -111,6 +118,10 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
             &trim_now,
             &toggle_guard,
             &sep1,
+            &scene_office,
+            &scene_creator,
+            &scene_gaming,
+            &sep_scene,
             &power_saver,
             &power_balanced,
             &power_high,
@@ -126,6 +137,28 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
+            "scene_office" | "scene_creator" | "scene_gaming" => {
+                let preset = match event.id.as_ref() {
+                    "scene_office" => pony_core::sentinel::ScenePreset::OfficeSaver,
+                    "scene_creator" => pony_core::sentinel::ScenePreset::CreatorPerf,
+                    _ => pony_core::sentinel::ScenePreset::GamingDnd,
+                };
+                match commands::config::apply_scene_preset_sync(
+                    preset,
+                    app.state::<MonitorState>().cmd_tx.as_ref(),
+                ) {
+                    Ok(_) => logging::append_app_log(
+                        "tray",
+                        "info",
+                        &format!("Tray applied scene preset -> {}", preset.display_zh()),
+                    ),
+                    Err(e) => logging::append_app_log(
+                        "tray",
+                        "warn",
+                        &format!("Tray apply scene preset failed: {e}"),
+                    ),
+                }
+            }
             "trim_now" => {
                 if let Some(tx) = app.state::<MonitorState>().cmd_tx.clone() {
                     let app_handle = app.clone();
@@ -364,6 +397,7 @@ fn main() {
             commands::window::log_frontend,
             commands::config::get_config,
             commands::config::set_config,
+            commands::config::apply_scene_preset,
             commands::startup::list_startup_items,
             commands::startup::disable_startup_item,
             commands::startup::enable_startup_item,

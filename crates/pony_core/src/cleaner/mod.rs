@@ -325,6 +325,9 @@ pub struct PonyConfig {
     /// 主动桌面管家三档策略与免打扰配置（默认省心自动托管）
     #[serde(default)]
     pub agent_policy: crate::sentinel::AgentPolicyConfig,
+    /// 当前激活的一键场景模式（办公省电 / 高性能创作 / 游戏免打扰）
+    #[serde(default)]
+    pub active_scene: Option<crate::sentinel::ScenePreset>,
 }
 
 impl Default for PonyConfig {
@@ -345,6 +348,7 @@ impl Default for PonyConfig {
             auto_eco: crate::process_ctrl::AutoEcoConfig::default(),
             auto_power: crate::process_ctrl::AutoPowerConfig::default(),
             agent_policy: crate::sentinel::AgentPolicyConfig::default(),
+            active_scene: None,
         }
     }
 }

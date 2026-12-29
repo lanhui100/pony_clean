@@ -8,6 +8,9 @@
 
 <!-- 合并新变更后在此按类型追加条目：- Added: / - Changed: / - Fixed: / - Removed: / - Security:（中文描述） -->
 
+- Added: 一键使用场景预设（`pony_core::sentinel::ScenePreset` + `apply_scene_preset`）—— 在 AI 管家顶部与系统托盘右键菜单提供「办公省电」「高性能创作」「游戏免打扰」三种场景一键切换，联动配置电源计划、内存守护阈值与管家自主模式并持久化生效
+- Added: 零延迟实时电脑体检（`pony_core::sentinel::HealthCheckup`）—— 基于内存压力、CPU 负载、C 盘余量、内存增长趋势与活跃异常实时计算 0–100 健康分、一句大白话结论与行动提示，在 AI 管家顶部直观展示并支持一键「AI 优化」
+
 ## [1.1.0] - 2026-12-29
 
 <!-- 合并新变更后在此按类型追加条目：- Added: / - Changed: / - Fixed: / - Removed: / - Security:（中文描述） -->
