@@ -8,6 +8,10 @@
 
 <!-- 合并新变更后在此按类型追加条目：- Added: / - Changed: / - Fixed: / - Removed: / - Security:（中文描述） -->
 
+## [1.3.0] - 2026-12-29
+
+<!-- 合并新变更后在此按类型追加条目：- Added: / - Changed: / - Fixed: / - Removed: / - Security:（中文描述） -->
+
 - Added: 灵动岛主动管家浮出闭环（`CapsuleWindow.vue` + `CapsuleBar.vue`）—— 桌面收起态自动监听本地哨兵告警并平滑浮出人话提醒（含动态操作按钮），支持在灵动岛上原地一键执行 L1 内存释放/定向瘦身/后台省电/切电源计划，或一键直达「空间」/「自启」标签页
 - Added: 第 6 类本地零 Token 哨兵：开机自启常驻内存过重巡检（`SentinelKind::HeavyStartupFootprint` + `StartupExeCache`）—— 启动 90 秒后懒加载第三方自启列表（6 小时缓存，零日常 I/O 开销），当已启用自启项后台常驻合计 ≥ 1.5 GB 时按 24 小时冷却期给出温和提醒并一键直达「自启」页管理
 
