@@ -8,6 +8,10 @@
 
 <!-- 合并新变更后在此按类型追加条目：- Added: / - Changed: / - Fixed: / - Removed: / - Security:（中文描述） -->
 
+## [1.1.0] - 2026-12-29
+
+<!-- 合并新变更后在此按类型追加条目：- Added: / - Changed: / - Fixed: / - Removed: / - Security:（中文描述） -->
+
 - Added: 事件驱动 LLM 主动诊断与每日配额门控（`ai_diagnose_alert` + `pony_core::sentinel::DailyLlmBudget`）—— 哨兵捕获新的未自动处理异常且已配置大模型时，自动按事件 ID 去重并在每日主动配额（默认 10 次/天）内唤醒 AI 生成普通人能懂的根因解释与可执行行动单，同时在 AI 管家动态卡片提供手动「AI 诊断」入口
 - Added: 哨兵自动护航动作一键撤销（`revert_sentinel_action`）—— 在 AI 管家「近期管家动态」中对已自动执行的后台省电与低电节能切换提供「撤销」按钮，一键恢复正常调度或平衡电源计划
 - Added: AI 管家新增 2 个 L1 偏好学习原语（`add_agent_ignore_app`、`enable_auto_eco_for_app`），支持用自然语言让管家记住免打扰应用或将指定软件加入后台自动省电规则并实时热生效
