@@ -322,6 +322,9 @@ pub struct PonyConfig {
     /// 插电/电池自动切换电源计划配置（默认关闭，缺失时使用默认配置）
     #[serde(default)]
     pub auto_power: crate::process_ctrl::AutoPowerConfig,
+    /// 主动桌面管家三档策略与免打扰配置（默认省心自动托管）
+    #[serde(default)]
+    pub agent_policy: crate::sentinel::AgentPolicyConfig,
 }
 
 impl Default for PonyConfig {
@@ -341,6 +344,7 @@ impl Default for PonyConfig {
             memory_guard: crate::memory::MemoryGuardConfig::default(),
             auto_eco: crate::process_ctrl::AutoEcoConfig::default(),
             auto_power: crate::process_ctrl::AutoPowerConfig::default(),
+            agent_policy: crate::sentinel::AgentPolicyConfig::default(),
         }
     }
 }

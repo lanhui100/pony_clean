@@ -7,5 +7,6 @@ pub mod memory;
 pub mod monitor;
 pub mod netmon;
 pub mod process_ctrl;
+pub mod sentinel;
 pub mod startup;
 pub mod walk;

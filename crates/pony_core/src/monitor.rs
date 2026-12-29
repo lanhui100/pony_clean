@@ -729,6 +729,12 @@ pub struct SystemSummary {
     /// 持续上涨 / 内存增长显著的应用趋势列表
     #[serde(default)]
     pub memory_trends: Vec<AppMemoryTrend>,
+    /// 当前活跃的管家哨兵提醒（供胶囊灵动岛与面板直接展示）
+    #[serde(default)]
+    pub active_alert: Option<crate::sentinel::SentinelAlert>,
+    /// 最近 20 条管家护航/提醒动态（供 AI 管家首页展示）
+    #[serde(default)]
+    pub recent_activities: Vec<crate::sentinel::SentinelAlert>,
 }
 
 /// 完整快照：系统摘要 + 进程列表（按 CPU 降序）
@@ -777,6 +783,13 @@ pub enum MonitorCommand {
     },
     UpdateAutoPower {
         config: crate::process_ctrl::AutoPowerConfig,
+    },
+    UpdateAgentPolicy {
+        config: crate::sentinel::AgentPolicyConfig,
+    },
+    DismissSentinelAlert {
+        id: String,
+        ignore_app: Option<String>,
     },
     /// 切换监控采样活跃态：`true` = 面板展开（2s 高频）；`false` = 后台静默（5s 降频 + 60s 自身工作集裁剪）
     SetPollingMode {
@@ -961,6 +974,8 @@ fn collect_snapshot(
     auto_guard: &crate::memory::AutoMemoryGuard,
     auto_eco: &crate::process_ctrl::AutoEcoEngine,
     trend_tracker: &mut AppMemoryTrendTracker,
+    sentinel: &mut crate::sentinel::SentinelEngine,
+    run_sentinel: bool,
 ) -> Snapshot {
     // 处理 NaN：sysinfo 在进程退出等边界情况可能返回 NaN
     let cpu_total = system.global_cpu_info().cpu_usage();
@@ -973,14 +988,14 @@ fn collect_snapshot(
     // 获取全部分区及 C 盘信息
     disks.refresh_list();
     let disk_volumes = collect_disk_volumes(disks);
-    let (disk_used_gb, disk_total_gb) = disk_volumes
+    let (disk_used_gb, disk_total_gb, disk_free_gb) = disk_volumes
         .iter()
         .find(|v| {
             v.mount_point == "C:" || v.mount_point == "C:\\" || v.mount_point.starts_with("C:\\")
         })
         .or_else(|| disk_volumes.first())
-        .map(|v| (v.used_gb, v.total_gb))
-        .unwrap_or((0.0, 0.0));
+        .map(|v| (v.used_gb, v.total_gb, v.available_gb))
+        .unwrap_or((0.0, 0.0, 0.0));
 
     // 网络吞吐与健康状态（采样器内部含 500ms 间隔地板防噪声尖峰）
     let (net_down_bps, net_up_bps) = net_sampler.sample();
@@ -1046,6 +1061,56 @@ fn collect_snapshot(
 
     let memory_trends = trend_tracker.sample(Instant::now(), &trend_inputs);
 
+    // 推进本地零 Token 哨兵检测（仅在 Tauri 常驻路径启用）
+    if run_sentinel {
+        let fg_pid = crate::memory::get_foreground_pid();
+        let mut app_mem: HashMap<String, (&str, f64)> = HashMap::new();
+        let mut top_bg_cpu_proc: Option<(u32, &str, f32)> = None;
+        for p in &processes {
+            let entry = app_mem
+                .entry(p.name.to_ascii_lowercase())
+                .or_insert((p.name.as_str(), 0.0));
+            entry.1 += p.mem_mb;
+
+            if fg_pid != Some(p.pid)
+                && !crate::process_ctrl::is_protected_process(p.pid, &p.name)
+                && top_bg_cpu_proc.is_none_or(|(_, _, best)| p.cpu > best)
+            {
+                top_bg_cpu_proc = Some((p.pid, p.name.as_str(), p.cpu));
+            }
+        }
+        let top_mem_app = app_mem
+            .values()
+            .copied()
+            .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+        let growing_app = memory_trends
+            .iter()
+            .find(|t| t.is_growing)
+            .map(|t| (t.name.as_str(), t.delta_mb));
+        let disk_c_used_pct = if disk_total_gb > 0.0 {
+            ((disk_used_gb / disk_total_gb) * 100.0) as f32
+        } else {
+            0.0
+        };
+        let input = crate::sentinel::SentinelInput {
+            now: Instant::now(),
+            epoch_secs: crate::sentinel::now_epoch_secs(),
+            mem_used_pct: memory_breakdown.physical_used_pct,
+            commit_used_pct: memory_breakdown.commit_used_pct,
+            disk_c_free_gb: disk_free_gb,
+            disk_c_used_pct,
+            foreground_pid: fg_pid,
+            fullscreen_busy: crate::sentinel::is_fullscreen_or_busy(),
+            power_plan: power_plan.kind,
+            power_status: &power_status,
+            top_mem_app,
+            growing_app,
+            top_bg_cpu_proc,
+        };
+        let mut exec = crate::sentinel::RealSentinelExecutor;
+        sentinel.evaluate(&input, &mut exec);
+    }
+
     let summary = SystemSummary {
         cpu_total,
         mem_used_mb,
@@ -1072,6 +1137,8 @@ fn collect_snapshot(
         power_status,
         auto_eco: auto_eco.stats(),
         memory_trends,
+        active_alert: sentinel.active_alert(),
+        recent_activities: sentinel.recent_activities(),
     };
 
     sort_processes(&mut processes);
@@ -1120,6 +1187,11 @@ pub fn start(
         let mut auto_power = crate::process_ctrl::AutoPowerSwitcher::new(
             crate::process_ctrl::AutoPowerConfig::default(),
         );
+        let mut sentinel =
+            crate::sentinel::SentinelEngine::new(crate::sentinel::AgentPolicyConfig {
+                mode: crate::sentinel::AgentAutonomyMode::Silent,
+                ..crate::sentinel::AgentPolicyConfig::default()
+            });
         let mut trend_tracker = AppMemoryTrendTracker::new();
         let mut active_polling = true;
 
@@ -1134,6 +1206,7 @@ pub fn start(
                             &mut auto_guard,
                             &mut auto_eco,
                             &mut auto_power,
+                            &mut sentinel,
                             &mut active_polling,
                         ) {
                             return;
@@ -1166,6 +1239,8 @@ pub fn start(
                 &auto_guard,
                 &auto_eco,
                 &mut trend_tracker,
+                &mut sentinel,
+                false,
             );
             let _ = tx.send(snap);
         }
@@ -1181,6 +1256,7 @@ fn handle_command(
     auto_guard: &mut crate::memory::AutoMemoryGuard,
     auto_eco: &mut crate::process_ctrl::AutoEcoEngine,
     auto_power: &mut crate::process_ctrl::AutoPowerSwitcher,
+    sentinel: &mut crate::sentinel::SentinelEngine,
     active_polling: &mut bool,
 ) -> bool {
     match cmd {
@@ -1261,6 +1337,14 @@ fn handle_command(
             auto_power.update_config(config);
             false
         }
+        Some(MonitorCommand::UpdateAgentPolicy { config }) => {
+            sentinel.update_config(config);
+            false
+        }
+        Some(MonitorCommand::DismissSentinelAlert { id, ignore_app }) => {
+            sentinel.dismiss_alert(&id, ignore_app.as_deref());
+            false
+        }
         Some(MonitorCommand::SetPollingMode { active }) => {
             *active_polling = active;
             false
@@ -1291,6 +1375,7 @@ pub fn start_shared(
         let mut auto_guard = crate::memory::AutoMemoryGuard::new(initial_cfg.memory_guard);
         let mut auto_eco = crate::process_ctrl::AutoEcoEngine::new(initial_cfg.auto_eco);
         let mut auto_power = crate::process_ctrl::AutoPowerSwitcher::new(initial_cfg.auto_power);
+        let mut sentinel = crate::sentinel::SentinelEngine::new(initial_cfg.agent_policy);
         let mut trend_tracker = AppMemoryTrendTracker::new();
         let mut active_polling = true;
         let mut inactive_since: Option<Instant> = None;
@@ -1311,6 +1396,7 @@ pub fn start_shared(
                         &mut auto_guard,
                         &mut auto_eco,
                         &mut auto_power,
+                        &mut sentinel,
                         &mut active_polling,
                     ) {
                         return;
@@ -1380,6 +1466,8 @@ pub fn start_shared(
                 &auto_guard,
                 &auto_eco,
                 &mut trend_tracker,
+                &mut sentinel,
+                true,
             );
             if let Ok(mut guard) = snapshot.write() {
                 *guard = Some(snap);
@@ -1470,6 +1558,8 @@ mod tests {
             power_status: crate::process_ctrl::PowerStatus::default(),
             auto_eco: crate::process_ctrl::AutoEcoStats::default(),
             memory_trends: vec![],
+            active_alert: None,
+            recent_activities: vec![],
         };
         let v = serde_json::to_value(&s).unwrap();
         for key in [
@@ -1492,6 +1582,8 @@ mod tests {
             "power_status",
             "auto_eco",
             "memory_trends",
+            "active_alert",
+            "recent_activities",
         ] {
             assert!(v.get(key).is_some(), "missing key {key}");
         }

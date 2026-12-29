@@ -342,6 +342,7 @@ fn main() {
             commands::monitor::get_power_plan,
             commands::monitor::set_power_plan,
             commands::monitor::set_monitor_active,
+            commands::monitor::dismiss_sentinel_alert,
             commands::monitor::get_process_icon,
             commands::cleaner::start_scan,
             commands::cleaner::cancel_scan,

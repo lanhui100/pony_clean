@@ -42,6 +42,17 @@ export interface AutoPowerConfig {
   on_ac_plan: PowerPlanKind
 }
 
+/** 管家自主权三档模式 */
+export type AgentAutonomyMode = 'auto_safe' | 'notify_only' | 'silent'
+
+/** 主动桌面管家策略配置 */
+export interface AgentPolicyConfig {
+  mode: AgentAutonomyMode
+  fullscreen_dnd: boolean
+  daily_llm_limit: number
+  ignored_apps: string[]
+}
+
 /** 统一应用与清理配置（与后端 pony_core::cleaner::PonyConfig 对齐） */
 export interface AppConfig {
   version?: number
@@ -62,6 +73,8 @@ export interface AppConfig {
   auto_eco?: AutoEcoConfig
   /** 插电/电池自动切换电源计划配置 */
   auto_power?: AutoPowerConfig
+  /** 主动桌面管家三档策略配置 */
+  agent_policy?: AgentPolicyConfig
 }
 
 export interface CleanItem {
@@ -247,6 +260,37 @@ export interface SystemFootprintSummary {
   total_bytes: number
 }
 
+/** 哨兵异常事件分类 */
+export type SentinelKind =
+  | 'high_memory'
+  | 'memory_growth'
+  | 'background_high_cpu'
+  | 'battery_high_power'
+  | 'low_disk_space'
+
+/** 哨兵建议或已自动执行的安全动作 */
+export type SentinelAction =
+  | { type: 'trim_memory' }
+  | { type: 'trim_app'; app_name: string }
+  | { type: 'enable_eco_mode'; pid: number; name: string }
+  | { type: 'switch_power_plan'; plan: PowerPlanKind }
+  | { type: 'open_space_clean' }
+
+/** 面向普通用户的管家提醒或自动护航回执 */
+export interface SentinelAlert {
+  id: string
+  kind: SentinelKind
+  level: string
+  title: string
+  message: string
+  target_app?: string | null
+  action: SentinelAction
+  action_label: string
+  auto_handled?: boolean
+  auto_result?: string | null
+  created_epoch_secs: number
+}
+
 /** 系统资源摘要（含 SPEC-039 与深度 Windows 资源遥测） */
 export interface SystemSummary {
   cpu_total: number
@@ -289,6 +333,10 @@ export interface SystemSummary {
   auto_eco?: AutoEcoStats
   /** 持续上涨 / 内存增长显著的应用趋势列表 */
   memory_trends?: AppMemoryTrend[]
+  /** 当前活跃的管家哨兵提醒 */
+  active_alert?: SentinelAlert | null
+  /** 最近 20 条管家护航/提醒动态 */
+  recent_activities?: SentinelAlert[]
 }
 
 /** 进程快照（含 SPEC-039 进程级磁盘读写速率 B/s 与私有提交内存） */

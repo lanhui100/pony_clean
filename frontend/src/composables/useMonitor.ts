@@ -7,6 +7,8 @@ import {
 } from '@tauri-apps/plugin-notification'
 
 import type {
+  AgentAutonomyMode,
+  AgentPolicyConfig,
   AppConfig,
   AppMemoryTrend,
   AutoEcoConfig,
@@ -22,6 +24,8 @@ import type {
   PowerPlanKind,
   PowerStatus,
   ProcessPriority,
+  SentinelAction,
+  SentinelAlert,
   Snapshot as BaseSnapshot,
   SystemSummary as BaseSystemSummary,
   ProcessInfo as BaseProcessInfo,
@@ -45,6 +49,8 @@ export interface SystemSummary extends BaseSystemSummary {
   power_status?: PowerStatus
   auto_eco?: AutoEcoStats
   memory_trends?: AppMemoryTrend[]
+  active_alert?: SentinelAlert | null
+  recent_activities?: SentinelAlert[]
 }
 
 /** SPEC-039 扩展进程快照类型（新增进程级磁盘读写速率 B/s 与私有提交内存） */
@@ -60,6 +66,8 @@ export interface Snapshot extends Omit<BaseSnapshot, 'summary' | 'processes'> {
 }
 
 export type {
+  AgentAutonomyMode,
+  AgentPolicyConfig,
   AppMemoryTrend,
   AutoEcoConfig,
   AutoEcoStats,
@@ -74,6 +82,8 @@ export type {
   PowerPlanKind,
   PowerStatus,
   ProcessPriority,
+  SentinelAction,
+  SentinelAlert,
   TrimResult,
 }
 
@@ -183,6 +193,8 @@ export function useMonitor() {
   const powerStatus = computed<PowerStatus | null>(() => summary.value?.power_status ?? null)
   const autoEco = computed<AutoEcoStats | null>(() => summary.value?.auto_eco ?? null)
   const memoryTrends = computed<AppMemoryTrend[]>(() => summary.value?.memory_trends ?? [])
+  const activeAlert = computed<SentinelAlert | null>(() => summary.value?.active_alert ?? null)
+  const recentActivities = computed<SentinelAlert[]>(() => summary.value?.recent_activities ?? [])
 
   async function fetch() {
     try {
@@ -269,6 +281,16 @@ export function useMonitor() {
     return info
   }
 
+  async function dismissSentinelAlert(id: string, ignoreApp?: string | null): Promise<void> {
+    await invoke('dismiss_sentinel_alert', {
+      id,
+      ignoreApp: ignoreApp ?? null,
+    })
+    if (summary.value && summary.value.active_alert?.id === id) {
+      summary.value = { ...summary.value, active_alert: null }
+    }
+  }
+
   /** 从 exe 路径提取图标，返回 base64 data URL */
   async function getProcessIcon(exePath: string): Promise<string | null> {
     try {
@@ -339,6 +361,8 @@ export function useMonitor() {
     powerStatus,
     autoEco,
     memoryTrends,
+    activeAlert,
+    recentActivities,
     killProcess,
     trimMemory,
     trimProcess,
@@ -346,6 +370,7 @@ export function useMonitor() {
     setProcessEfficiencyMode,
     setProcessPriority,
     setPowerPlan,
+    dismissSentinelAlert,
     getProcessIcon,
     setAlertThresholds,
     setPaused,

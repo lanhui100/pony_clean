@@ -9,10 +9,13 @@ import {
 } from 'lucide-vue-next'
 import AiActionPlanCard from './AiActionPlanCard.vue'
 import { useAi } from '../composables/useAi'
+import { useMonitor } from '../composables/useMonitor'
 
 const emit = defineEmits<{
   (e: 'open-settings'): void
 }>()
+
+const { recentActivities } = useMonitor()
 
 const {
   profiles,
@@ -34,9 +37,14 @@ const listRef = ref<HTMLElement | null>(null)
 
 const QUICK_PROMPTS = [
   '电脑有点卡，帮我看看',
-  '清理安全垃圾',
-  '关掉 Win11 广告',
+  '为什么内存这么高？',
+  '帮我省点电降温',
+  'C 盘空间怎么腾出来？',
 ]
+
+const latestActivities = computed(() =>
+  [...recentActivities.value].reverse().slice(0, 3),
+)
 
 const selectedProfileId = computed({
   get: () => activeProfileId.value ?? '',
@@ -123,6 +131,35 @@ function handleKeydown(e: KeyboardEvent) {
       data-drag-ignore
       class="scrollbar-none flex-1 space-y-3 overflow-y-auto px-0.5 py-1"
     >
+      <!-- 近期管家护航动态（不依赖大模型也能展示本地哨兵护航记录） -->
+      <div
+        v-if="latestActivities.length > 0"
+        class="space-y-1.5 rounded-2xl bg-white/[0.04] p-2.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
+      >
+        <div class="flex items-center justify-between text-[10px] font-medium text-muted-foreground/85">
+          <span>近期管家动态</span>
+          <span class="tabular-nums text-muted-foreground/60">{{ recentActivities.length }} 条</span>
+        </div>
+        <div
+          v-for="act in latestActivities"
+          :key="act.id"
+          class="rounded-xl bg-white/[0.03] px-2.5 py-1.5"
+        >
+          <div class="flex items-center justify-between gap-2 text-[11px]">
+            <span class="truncate font-medium text-foreground/90">{{ act.title }}</span>
+            <span
+              class="shrink-0 rounded-full px-1.5 py-px text-[9px] font-medium"
+              :class="act.auto_handled ? 'bg-success/15 text-success' : 'bg-warning/15 text-warning'"
+            >
+              {{ act.auto_handled ? '已自动处理' : '提醒' }}
+            </span>
+          </div>
+          <p class="mt-0.5 text-[10px] leading-snug text-muted-foreground/75">
+            {{ act.auto_result || act.message }}
+          </p>
+        </div>
+      </div>
+
       <!-- 未配置模型极简引导状态 -->
       <div
         v-if="!hasConfiguredProfile"

@@ -43,6 +43,8 @@ const {
   powerStatus,
   autoEco,
   memoryTrends,
+  activeAlert,
+  dismissSentinelAlert,
 } = useMonitor()
 
 const props = defineProps<{
@@ -159,6 +161,45 @@ async function handleSwitchPowerPlan(kind: PowerPlanKind) {
     flashActionMsg(`✗ ${e}`)
   }
   switchingPlan.value = false
+}
+
+async function handleExecuteActiveAlert() {
+  const alert = activeAlert.value
+  if (!alert) return
+  try {
+    const act = alert.action
+    if (act.type === 'trim_memory') {
+      const r = await trimMemory()
+      flashActionMsg(`✓ 已释放 ${r.freed_mb.toFixed(1)} MB 闲置内存`)
+    } else if (act.type === 'trim_app') {
+      const r = await trimProcessesByName(act.app_name)
+      flashActionMsg(`✓ 已为 ${act.app_name} 释放 ${r.freed_mb.toFixed(1)} MB 内存`)
+    } else if (act.type === 'enable_eco_mode') {
+      const r = await setProcessEfficiencyMode(act.pid, act.name, true)
+      flashActionMsg(`✓ ${r.message}`)
+    } else if (act.type === 'switch_power_plan') {
+      const r = await setPowerPlan(act.plan)
+      flashActionMsg(`✓ 已切换为「${r.label}」`)
+    } else if (act.type === 'open_space_clean') {
+      flashActionMsg('请切换到「空间」页一键清理 C 盘垃圾')
+    }
+    await dismissSentinelAlert(alert.id)
+  } catch (e) {
+    flashActionMsg(`✗ ${e}`)
+  }
+}
+
+async function handleDismissActiveAlert(ignoreApp?: string | null) {
+  const alert = activeAlert.value
+  if (!alert) return
+  try {
+    await dismissSentinelAlert(alert.id, ignoreApp)
+    if (ignoreApp) {
+      flashActionMsg(`✓ 以后不再提醒或干预 ${ignoreApp}`)
+    }
+  } catch (e) {
+    flashActionMsg(`✗ ${e}`)
+  }
 }
 
 interface ProcessRow extends ProcessInfo {
@@ -526,6 +567,46 @@ onUnmounted(() => {
       </button>
     </div>
 
+    <!-- ═══ 管家主动提醒横幅（人话结论 + 一键处理 / 忽略 / 别管它） ═══ -->
+    <div
+      v-if="activeAlert"
+      class="flex shrink-0 items-center justify-between gap-2 rounded-2xl border px-3 py-2 text-xs"
+      :class="activeAlert.level === 'critical'
+        ? 'border-destructive/30 bg-destructive/10'
+        : 'border-warning/30 bg-warning/10'"
+    >
+      <div class="min-w-0 flex-1">
+        <p class="truncate font-semibold text-foreground/95">{{ activeAlert.title }}</p>
+        <p class="mt-0.5 truncate text-[10px] text-muted-foreground/85">{{ activeAlert.message }}</p>
+      </div>
+      <div class="flex shrink-0 items-center gap-1">
+        <button
+          type="button"
+          class="rounded-lg bg-primary px-2.5 py-1 text-[10px] font-semibold text-primary-foreground transition-colors hover:bg-primary/90"
+          @click="handleExecuteActiveAlert"
+        >
+          {{ activeAlert.action_label }}
+        </button>
+        <button
+          v-if="activeAlert.target_app"
+          type="button"
+          class="rounded-lg bg-white/[0.08] px-2 py-1 text-[10px] text-muted-foreground/85 transition-colors hover:bg-white/[0.14] hover:text-foreground"
+          title="以后不再针对这个软件弹窗或自动干预"
+          @click="handleDismissActiveAlert(activeAlert.target_app)"
+        >
+          别管它
+        </button>
+        <button
+          type="button"
+          class="rounded-lg p-1 text-muted-foreground/75 transition-colors hover:bg-white/[0.1] hover:text-foreground"
+          title="暂时忽略"
+          @click="handleDismissActiveAlert()"
+        >
+          <X class="h-3 w-3" />
+        </button>
+      </div>
+    </div>
+
     <!-- ═══ 2×2 简洁指标卡片：处理器 / 内存 / 显卡 / 磁盘 ═══ -->
     <div class="grid shrink-0 grid-cols-2 gap-2" :class="{ 'opacity-65': paused }">
       <!-- 处理器 -->
@@ -617,31 +698,31 @@ onUnmounted(() => {
         <span
           v-if="memoryBreakdown && memoryBreakdown.commit_limit_mb > 0"
           class="tabular-nums"
-          title="Windows 提交内存（Commit Charge：物理内存 + 分页文件承诺量）"
+          title="系统总内存压力（含虚拟内存承诺量 / Commit Charge）"
         >
-          提交 <strong class="font-semibold text-foreground/90">{{ fmMemGb(memoryBreakdown.commit_used_mb) }}/{{ fmMemGb(memoryBreakdown.commit_limit_mb) }}G</strong>
+          总内存 <strong class="font-semibold text-foreground/90">{{ fmMemGb(memoryBreakdown.commit_used_mb) }}/{{ fmMemGb(memoryBreakdown.commit_limit_mb) }}G</strong>
         </span>
         <span
           v-if="autoTrim?.enabled"
           class="inline-flex items-center gap-1 rounded-md bg-success/15 px-1.5 py-0.5 text-[10px] font-medium text-success"
           :title="autoTrim.trigger_count > 0
-            ? `已自动触发 ${autoTrim.trigger_count} 次，累计释放 ${autoTrim.total_freed_mb.toFixed(0)} MB`
+            ? `已自动护航 ${autoTrim.trigger_count} 次，累计释放 ${autoTrim.total_freed_mb.toFixed(0)} MB`
             : `内存持续 ≥${autoTrim.threshold_pct}% 时自动安全释放`"
         >
           <ShieldCheck class="h-2.5 w-2.5" />
           <span v-if="autoTrim.trigger_count > 0">已护航 {{ Math.round(autoTrim.total_freed_mb) }}M</span>
-          <span v-else>守护 ≥{{ autoTrim.threshold_pct }}%</span>
+          <span v-else>内存自动护航</span>
         </span>
         <span
           v-if="autoEco?.enabled && autoEco.rule_count > 0"
           class="inline-flex items-center gap-1 rounded-md bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary"
           :title="autoEco.throttled_pids > 0
-            ? `后台自动节能中：${autoEco.throttled_apps.join(', ')}（${autoEco.throttled_pids} 个进程）`
-            : `已配置 ${autoEco.rule_count} 个后台自动节能规则`"
+            ? `后台省电托管中：${autoEco.throttled_apps.join(', ')}（${autoEco.throttled_pids} 个进程）`
+            : `已配置 ${autoEco.rule_count} 个后台省电规则`"
         >
           <Leaf class="h-2.5 w-2.5" />
-          <span v-if="autoEco.throttled_pids > 0">节能 {{ autoEco.throttled_pids }}</span>
-          <span v-else>节能 {{ autoEco.rule_count }}项</span>
+          <span v-if="autoEco.throttled_pids > 0">后台省电 {{ autoEco.throttled_pids }}</span>
+          <span v-else>省电 {{ autoEco.rule_count }}项</span>
         </span>
       </div>
 

@@ -42,6 +42,7 @@ import {
 } from '../composables/useUpdater'
 
 import type {
+  AgentAutonomyMode,
   AiProfileView,
   AppConfig,
   ConnectionTestResult,
@@ -471,6 +472,29 @@ const autoPowerEnabled = ref(false)
 const autoPowerBatteryPlan = ref<PowerPlanKind>('power_saver')
 const autoPowerAcPlan = ref<PowerPlanKind>('balanced')
 
+// 电脑管家三档模式（面向普通用户的一句话选择；细节参数默认折叠）
+const AGENT_MODE_OPTIONS: { value: AgentAutonomyMode; label: string; desc: string }[] = [
+  {
+    value: 'auto_safe',
+    label: '省心自动托管',
+    desc: '后台高耗电与内存压力自动安全处理，删除或关闭软件仍需你确认',
+  },
+  {
+    value: 'notify_only',
+    label: '仅提醒我',
+    desc: '发现卡顿、发胖软件或低电耗电时只给建议，由你决定是否处理',
+  },
+  {
+    value: 'silent',
+    label: '静默勿扰',
+    desc: '不主动弹窗、不自动干预，仅保留实时监控与手动操作',
+  },
+]
+const agentMode = ref<AgentAutonomyMode>('auto_safe')
+const agentFullscreenDnd = ref(true)
+const agentIgnoredAppsText = ref('')
+const advancedAutoOpen = ref(false)
+
 function toggleAutoEcoPresetApp(app: string) {
   const list = autoEcoAppsText.value
     .split(/[,，\n]/)
@@ -545,6 +569,11 @@ onMounted(async () => {
       autoPowerEnabled.value = cfg.auto_power.enabled ?? false
       autoPowerBatteryPlan.value = cfg.auto_power.on_battery_plan ?? 'power_saver'
       autoPowerAcPlan.value = cfg.auto_power.on_ac_plan ?? 'balanced'
+    }
+    if (cfg.agent_policy) {
+      agentMode.value = cfg.agent_policy.mode ?? 'auto_safe'
+      agentFullscreenDnd.value = cfg.agent_policy.fullscreen_dnd ?? true
+      agentIgnoredAppsText.value = (cfg.agent_policy.ignored_apps ?? []).join(', ')
     }
   } catch {
     // 使用默认值
@@ -628,6 +657,15 @@ async function handleSave() {
       enabled: autoPowerEnabled.value,
       on_battery_plan: autoPowerBatteryPlan.value,
       on_ac_plan: autoPowerAcPlan.value,
+    }
+    cfg.agent_policy = {
+      mode: agentMode.value,
+      fullscreen_dnd: agentFullscreenDnd.value,
+      daily_llm_limit: cfg.agent_policy?.daily_llm_limit ?? 10,
+      ignored_apps: agentIgnoredAppsText.value
+        .split(/[,，\n]/)
+        .map((s) => s.trim())
+        .filter(Boolean),
     }
     await invoke('set_config', { config: cfg })
     setAlertThresholds(cpuPct.value, memPct.value)
@@ -747,6 +785,69 @@ function categoryLabel(value: string) {
           </div>
         </div>
 
+        <!-- 电脑管家模式（普通用户一句话选择，无需理解底层参数） -->
+        <div class="space-y-3 rounded-xl bg-white/[0.04] p-3">
+          <div>
+            <p class="text-xs font-semibold text-foreground/95">电脑管家模式</p>
+            <p class="mt-0.5 text-[10px] text-muted-foreground/75">
+              选择管家的主动程度：默认推荐「省心自动托管」，安全可逆操作自动处理
+            </p>
+          </div>
+          <div class="space-y-1.5">
+            <button
+              v-for="opt in AGENT_MODE_OPTIONS"
+              :key="opt.value"
+              type="button"
+              class="flex w-full items-start justify-between gap-2 rounded-xl border px-2.5 py-2 text-left transition-colors"
+              :class="agentMode === opt.value
+                ? 'border-primary/50 bg-primary/15'
+                : 'border-white/[0.06] bg-white/[0.02] hover:bg-white/[0.05]'"
+              @click="agentMode = opt.value"
+            >
+              <div class="min-w-0">
+                <p class="text-[11px] font-semibold text-foreground/95">{{ opt.label }}</p>
+                <p class="mt-0.5 text-[10px] leading-snug text-muted-foreground/80">{{ opt.desc }}</p>
+              </div>
+              <span
+                class="mt-0.5 h-3.5 w-3.5 shrink-0 rounded-full border-2 transition-colors"
+                :class="agentMode === opt.value ? 'border-primary bg-primary' : 'border-white/25'"
+              />
+            </button>
+          </div>
+
+          <div class="flex items-center justify-between gap-3 border-t border-white/[0.06] pt-2.5">
+            <div>
+              <p class="text-[11px] text-foreground/90">全屏免打扰（游戏 / 演示 / 会议）</p>
+              <p class="mt-0.5 text-[10px] text-muted-foreground/70">检测到全屏应用时自动暂停提醒弹窗</p>
+            </div>
+            <button
+              type="button"
+              class="relative h-4.5 w-8 shrink-0 rounded-full transition-colors"
+              :class="agentFullscreenDnd ? 'bg-success/85' : 'bg-white/15'"
+              role="switch"
+              :aria-checked="agentFullscreenDnd"
+              @click="agentFullscreenDnd = !agentFullscreenDnd"
+            >
+              <span
+                class="absolute top-0.5 h-3.5 w-3.5 rounded-full bg-white shadow transition-all"
+                :class="agentFullscreenDnd ? 'left-[16px]' : 'left-0.5'"
+              />
+            </button>
+          </div>
+        </div>
+
+        <!-- 高级自动化参数折叠入口（默认折叠，不打扰普通用户） -->
+        <button
+          type="button"
+          class="flex w-full items-center justify-between rounded-xl bg-white/[0.03] px-2.5 py-2 text-left text-[11px] font-medium text-muted-foreground/90 transition-colors hover:bg-white/[0.06] hover:text-foreground"
+          @click="advancedAutoOpen = !advancedAutoOpen"
+        >
+          <span>高级自动化参数（内存守护 / 后台省电 / 电源切换）</span>
+          <ChevronDown v-if="advancedAutoOpen" class="h-3.5 w-3.5" />
+          <ChevronRight v-else class="h-3.5 w-3.5" />
+        </button>
+
+        <div v-if="advancedAutoOpen" class="space-y-3">
         <!-- 自动内存守护（防 90%+ 高压卡顿） -->
         <div class="space-y-3 rounded-xl bg-white/[0.03] p-2.5">
           <div class="flex items-center justify-between gap-3">
@@ -939,6 +1040,21 @@ function categoryLabel(value: string) {
               </div>
             </div>
           </template>
+        </div>
+
+        <!-- 管家免打扰应用列表 -->
+        <div class="space-y-1.5 rounded-xl bg-white/[0.03] p-2.5">
+          <p class="text-[11px] font-medium text-foreground/90">管家免打扰应用（逗号分隔）</p>
+          <p class="text-[10px] text-muted-foreground/70">
+            点过「别管它」的软件会自动记在这里，管家不再对它们弹窗或降速
+          </p>
+          <input
+            v-model="agentIgnoredAppsText"
+            type="text"
+            placeholder="例如：obs64.exe, WeChat.exe"
+            class="w-full rounded-lg bg-white/[0.06] px-2.5 py-1.5 text-[11px] text-foreground placeholder:text-muted-foreground/50 focus:outline-none focus:ring-1 focus:ring-primary/60"
+          />
+        </div>
         </div>
 
         <!-- 空间扫描范围 -->

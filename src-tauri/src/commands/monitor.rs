@@ -182,3 +182,26 @@ pub fn set_monitor_active(active: bool, state: State<'_, MonitorState>) -> Resul
     }
     Ok(())
 }
+
+/// 忽略当前哨兵提醒；若指定 `ignore_app`，同时将其持久化加入管家免打扰应用列表
+#[tauri::command]
+pub fn dismiss_sentinel_alert(
+    id: String,
+    ignore_app: Option<String>,
+    state: State<'_, MonitorState>,
+) -> Result<(), String> {
+    if let Some(ref app) = ignore_app {
+        let trimmed = app.trim();
+        if !trimmed.is_empty() {
+            let mut cfg = pony_core::cleaner::load_config();
+            if !cfg.agent_policy.is_app_ignored(trimmed) {
+                cfg.agent_policy.ignored_apps.push(trimmed.to_string());
+                let _ = pony_core::cleaner::save_config(&cfg);
+            }
+        }
+    }
+    if let Some(ref tx) = state.cmd_tx {
+        let _ = tx.send(monitor::MonitorCommand::DismissSentinelAlert { id, ignore_app });
+    }
+    Ok(())
+}
