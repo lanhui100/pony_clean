@@ -182,6 +182,8 @@ async function handleExecuteActiveAlert() {
       flashActionMsg(`✓ 已切换为「${r.label}」`)
     } else if (act.type === 'open_space_clean') {
       flashActionMsg('请切换到「空间」页一键清理 C 盘垃圾')
+    } else if (act.type === 'open_startup') {
+      flashActionMsg('请切换到「自启」页关闭不常用的开机自启项')
     }
     await dismissSentinelAlert(alert.id)
   } catch (e) {

@@ -964,6 +964,72 @@ fn read_net_health(
     }
 }
 
+struct StartupExeCache {
+    started_at: Instant,
+    last_refresh: Option<Instant>,
+    /// 已启用第三方开机自启项的小写可执行文件名（如 `wechat.exe`）
+    enabled_exes: Vec<String>,
+}
+
+/// 计算已启用第三方开机自启项当前的常驻物理内存总计（MB）与前 3 个最高占用友好名。
+///
+/// 启动 90 秒后首次枚举注册表/启动文件夹，此后每 6 小时至多刷新一次；日常采样仅做内存匹配。
+fn compute_startup_resident_footprint(
+    app_mem: &HashMap<String, (&str, f64)>,
+    now: Instant,
+) -> (f64, Vec<String>) {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<StartupExeCache>> =
+        std::sync::OnceLock::new();
+    let lock = CACHE.get_or_init(|| {
+        std::sync::Mutex::new(StartupExeCache {
+            started_at: now,
+            last_refresh: None,
+            enabled_exes: Vec::new(),
+        })
+    });
+    let Ok(mut guard) = lock.lock() else {
+        return (0.0, Vec::new());
+    };
+    if now.saturating_duration_since(guard.started_at) < Duration::from_secs(90) {
+        return (0.0, Vec::new());
+    }
+    let need_refresh = guard
+        .last_refresh
+        .is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(6 * 60 * 60));
+    if need_refresh {
+        let mut seen = std::collections::HashSet::new();
+        let mut exes = Vec::new();
+        for item in crate::startup::list_startup_items() {
+            if !item.enabled || item.exe_path.trim().is_empty() {
+                continue;
+            }
+            let raw = item.exe_path.trim();
+            if let Some(fname) = raw.rsplit(['\\', '/']).next() {
+                let lower = fname.to_ascii_lowercase();
+                if lower.ends_with(".exe") && seen.insert(lower.clone()) {
+                    exes.push(lower);
+                }
+            }
+        }
+        guard.enabled_exes = exes;
+        guard.last_refresh = Some(now);
+    }
+
+    let mut matched: Vec<(String, f64)> = Vec::new();
+    let mut total_mb = 0.0_f64;
+    for exe in &guard.enabled_exes {
+        if let Some((orig_name, mb)) = app_mem.get(exe)
+            && *mb > 0.0
+        {
+            total_mb += *mb;
+            matched.push((crate::sentinel::friendly_app_name(orig_name), *mb));
+        }
+    }
+    matched.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    let top_apps = matched.into_iter().take(3).map(|(n, _)| n).collect();
+    (total_mb, top_apps)
+}
+
 /// 采集单周期完整快照（`start` 与 `start_shared` 共用）
 #[allow(clippy::too_many_arguments)]
 fn collect_snapshot(
@@ -1095,6 +1161,8 @@ fn collect_snapshot(
         } else {
             0.0
         };
+        let (startup_resident_mb, startup_top_apps) =
+            compute_startup_resident_footprint(&app_mem, Instant::now());
         let input = crate::sentinel::SentinelInput {
             now: Instant::now(),
             epoch_secs: crate::sentinel::now_epoch_secs(),
@@ -1109,6 +1177,8 @@ fn collect_snapshot(
             top_mem_app,
             growing_app,
             top_bg_cpu_proc,
+            startup_resident_mb,
+            startup_top_apps: &startup_top_apps,
         };
         let mut exec = crate::sentinel::RealSentinelExecutor;
         sentinel.evaluate(&input, &mut exec);

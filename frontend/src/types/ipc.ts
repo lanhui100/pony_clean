@@ -272,6 +272,7 @@ export type SentinelKind =
   | 'background_high_cpu'
   | 'battery_high_power'
   | 'low_disk_space'
+  | 'heavy_startup_footprint'
 
 /** 哨兵建议或已自动执行的安全动作 */
 export type SentinelAction =
@@ -280,6 +281,7 @@ export type SentinelAction =
   | { type: 'enable_eco_mode'; pid: number; name: string }
   | { type: 'switch_power_plan'; plan: PowerPlanKind }
   | { type: 'open_space_clean' }
+  | { type: 'open_startup' }
 
 /** 面向普通用户的管家提醒或自动护航回执 */
 export interface SentinelAlert {

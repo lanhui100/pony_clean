@@ -36,6 +36,8 @@ export interface LiveAlertPayload {
   level: 'warning' | 'critical' | 'info'
   title: string
   detail?: string
+  /** 主动作按钮文案（默认「定位」，哨兵告警时展示如「一键加速」「管理自启」） */
+  actionLabel?: string
   /** 点击“定位/处理”时打开控制中心并自动切至对应标签页 */
   targetTab?: 'monitor' | 'cleaner' | 'startup' | 'settings'
 }

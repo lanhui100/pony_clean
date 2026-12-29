@@ -163,6 +163,8 @@ pub enum SentinelKind {
     BatteryHighPower,
     /// C 盘可用空间告急
     LowDiskSpace,
+    /// 开机自启软件常驻内存过重
+    HeavyStartupFootprint,
 }
 
 /// 哨兵建议或已自动执行的安全动作
@@ -181,6 +183,8 @@ pub enum SentinelAction {
     },
     /// 打开空间页引导清理 C 盘
     OpenSpaceClean,
+    /// 打开自启页引导关闭冗余自启项
+    OpenStartup,
 }
 
 /// 一条面向普通用户的管家提醒或自动护航回执
@@ -228,6 +232,10 @@ pub struct SentinelInput<'a> {
     pub growing_app: Option<(&'a str, f64)>,
     /// 非前台且非受保护的最高 CPU 进程 `(pid, name, cpu_pct)`
     pub top_bg_cpu_proc: Option<(u32, &'a str, f32)>,
+    /// 已启用第三方开机自启项当前的常驻物理内存总计（MB）
+    pub startup_resident_mb: f64,
+    /// 常驻内存最高的前 3 个开机自启应用友好名称
+    pub startup_top_apps: &'a [String],
 }
 
 /// 自动托管执行回调抽象（真实运行接 Win32，单测可注入 mock）
@@ -628,6 +636,48 @@ impl SentinelEngine {
                 },
                 true,
             );
+            return;
+        }
+
+        // 6) 开机自启软件常驻内存过重（已启用第三方自启合计 ≥ 1.5 GB，冷却 24 小时）
+        if input.startup_resident_mb >= 1536.0
+            && !self.in_cooldown(
+                SentinelKind::HeavyStartupFootprint,
+                now,
+                Duration::from_secs(24 * 60 * 60),
+            )
+        {
+            self.cooldowns
+                .insert(SentinelKind::HeavyStartupFootprint, now);
+            let gb = input.startup_resident_mb / 1024.0;
+            let apps_desc = if input.startup_top_apps.is_empty() {
+                "多个开机自启软件".to_string()
+            } else {
+                input
+                    .startup_top_apps
+                    .iter()
+                    .take(3)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("、")
+            };
+            let id = self.next_id(SentinelKind::HeavyStartupFootprint);
+            self.push_activity(
+                SentinelAlert {
+                    id,
+                    kind: SentinelKind::HeavyStartupFootprint,
+                    level: "warning".into(),
+                    title: format!("开机自启常驻占了 {gb:.1} GB 内存"),
+                    message: format!("{apps_desc} 开机就在后台常驻，关掉不常用的能省不少内存"),
+                    target_app: None,
+                    action: SentinelAction::OpenStartup,
+                    action_label: "管理自启".into(),
+                    auto_handled: false,
+                    auto_result: None,
+                    created_epoch_secs: input.epoch_secs,
+                },
+                true,
+            );
         }
     }
 }
@@ -868,6 +918,8 @@ mod tests {
             top_mem_app: Some(("chrome.exe", 2400.0)),
             growing_app: None,
             top_bg_cpu_proc: None,
+            startup_resident_mb: 0.0,
+            startup_top_apps: &[],
         }
     }
 
@@ -1010,5 +1062,34 @@ mod tests {
         assert!(poor.score < 65);
         assert_eq!(poor.grade, "poor");
         assert!(!poor.tips.is_empty());
+    }
+
+    #[test]
+    fn test_heavy_startup_footprint_triggers_once_per_day() {
+        let mut engine = SentinelEngine::new(AgentPolicyConfig::default());
+        let mut exec = MockExec::default();
+        let ps = PowerStatus::default();
+        let t0 = Instant::now();
+        let apps = vec!["微信".to_string(), "钉钉".to_string()];
+
+        let mut inp = base_input(t0, &ps);
+        inp.startup_resident_mb = 2150.0;
+        inp.startup_top_apps = &apps;
+        engine.evaluate(&inp, &mut exec);
+
+        let alert = engine
+            .active_alert()
+            .expect("should emit HeavyStartupFootprint alert");
+        assert_eq!(alert.kind, SentinelKind::HeavyStartupFootprint);
+        assert_eq!(alert.action, SentinelAction::OpenStartup);
+        assert!(alert.message.contains("微信"));
+
+        // 冷却期内（24 小时）忽略后不重复触发
+        engine.dismiss_alert(&alert.id, None);
+        let mut inp2 = base_input(t0 + Duration::from_secs(3600), &ps);
+        inp2.startup_resident_mb = 2400.0;
+        inp2.startup_top_apps = &apps;
+        engine.evaluate(&inp2, &mut exec);
+        assert!(engine.active_alert().is_none());
     }
 }

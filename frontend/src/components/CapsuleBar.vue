@@ -246,7 +246,7 @@ const alertIcon = computed(() => {
             class="action-pill h-7 rounded-full bg-amber-400/20 px-2.5 text-[11px] font-semibold text-amber-100 transition-colors hover:bg-amber-400/30"
             @click.stop="emit('locate-alert')"
           >
-            定位
+            {{ liveAlert?.actionLabel || '定位' }}
           </button>
           <button
             type="button"
@@ -387,7 +387,7 @@ const alertIcon = computed(() => {
             class="action-pill h-7 rounded-full bg-amber-400/20 px-2.5 text-[11px] font-semibold text-amber-100 transition-colors hover:bg-amber-400/30"
             @click.stop="emit('locate-alert')"
           >
-            定位
+            {{ liveAlert?.actionLabel || '定位' }}
           </button>
           <button
             type="button"
