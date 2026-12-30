@@ -67,30 +67,31 @@ git ls-remote --tags origin | findstr v0.2.0   # 验证 tag 已推（可选）
 > **首次使用提示**：`--commit` 要求工作树除版本文件外无任何改动（含未跟踪文件）。
 > 若版本管理功能本身（scripts/、CHANGELOG.md 等）尚未提交，先提交它；有 WIP 用 `git stash -u` 暂存。
 
-## 发版平台（GitHub 单平台，2026-08-22 起）
+## 发版平台与更新源（MinIO 首选 + GitHub 兜底）
 
-> **⚠️ 决策变更（ADR-013）**：发版与更新源**收敛为 GitHub 单平台**，CNB 推送/发版已移除
-> （`.cnb.yml` 删除、updater 备用端点移除、README 下载链接改指 GitHub Releases）。
-> 原因：CNB 备用清单自 v0.1.2 起长期滞后（0.3.4 未推 CNB 曾触发更新误判 bug），且无仓库
-> 写权限令牌维持双平台同步。**存量 ≤v0.2.0 客户端（仅内置 CNB 端点）自此失去自动更新，
-> 需手动到 GitHub Releases 下载升级一次到 ≥v0.2.1。**
-> 以下「双平台」历史记录保留供考古。
+发布流水线：`.github/workflows/build-installers.yml`，`push` `v*` tag 触发（决策记录见
+`.agents/notes/implemented/architecture/2026-12-29-minio-first-release-mirror-and-updater-fallback.md`；
+CNB 双平台收敛为 GitHub 单平台的历史背景见 [DESIGN.md](DESIGN.md#adr-013-发版与更新源收敛为-github-单平台移除-cnb)）。
 
-推送 tag 后两条流水线曾并行自动构建（CNB 侧已于 2026-08-22 废弃）：
+| 阶段 | 说明 |
+|---|---|
+| 构建（`build` job） | Windows 双架构 NSIS：`PonyClean_<ver>_x64-setup.exe` / `PonyClean_<ver>_arm64-setup.exe` + 各自 `.sig`，并生成 `latest.json`（url 指向 GitHub Release 下载地址，作兜底清单） |
+| 发布（`release` job） | 创建/复用草稿 Release 并上传资产 → 校验草稿资产与清单（签名与 `.sig` 字节一致）→ 镜像到 MinIO 并公网回验 → 公开草稿并设为 latest → 公开后校验 |
 
-| 平台 | 触发 | 产物 | Release | updater 清单 |
-|---|---|---|---|---|
-| **GitHub Actions**（`.github/workflows/build-installers.yml`） | push `v*` tag | x64 + arm64 NSIS `.exe` + `.sig` + `latest.json` | GitHub Release（自动创建并上传附件） | 流水线生成 `latest.json`（url 指向 GitHub Release 下载地址）并随 Release 上传 |
-| ~~CNB~~（`.cnb.yml`，已删除） | ~~tag_push~~ | — | — | — |
+- **MinIO 首选源**：`https://s3.ponyjob.top/pony-clean/`（匿名只读 `s3:GetObject`，禁止列桶）；镜像版 `latest.json` 的平台 URL 改写为该前缀，安装包与 `.sig` 走不可变长缓存，`latest.json` 为 `public, max-age=0, must-revalidate`。
+- **GitHub 兜底源**：Release 附件含双架构安装包 + `.sig` + 原始 `latest.json`。
+- **updater 端点顺序**（编译进二进制，改动需随新版本发布才生效）：
+  1. `https://s3.ponyjob.top/pony-clean/latest.json`
+  2. `https://github.com/lanhui100/pony_clean/releases/latest/download/latest.json`
+- **必须先镜像再公开**：Tauri updater 命中第一个可解析清单即停止，镜像滞后会被误判「已是最新」。
 
 ### 注意事项
 
-1. **tag 必须指向包含 workflow 文件的提交**：GitHub 流水线文件是 `.github/workflows/build-installers.yml`，tag 指向的提交若不含它则不会触发构建（v0.1.2 曾踩坑：cnb 旧 tag 指向无 workflow 的提交，需 `git tag -f v0.1.2 main` 重指向后推送）。
-2. **版本守卫**：GitHub 流水线校验 tag 与 `tauri.conf.json` version 一致（`vX.Y.Z` == `X.Y.Z`），不一致直接失败——必须用 `bump-version.mjs` 发版，禁止手动打 tag。
-3. **签名密钥**：GitHub 需在仓库 Secrets 配置 `TAURI_SIGNING_PRIVATE_KEY`（与 CNB 密钥仓库 `lanhui100/pony_clean-secrets` 同一把，密钥带密码时还需 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`）。未配置时：GitHub 流水线自动关闭 updater 产物（仅安装包，无 `.sig`，不报错）；CNB 流水线直接报错。
-4. **tag 冲突**：同一 tag 在两个平台指向不同提交时，后续 push 会冲突（v0.1.2 本地 tag 已重指向 GitHub main，与 cnb 指向不同；如需 `git push cnb` 同步需先处理）。
-5. **updater 分发**：v0.2.1 起 app 内更新源为 **GitHub（主）+ CNB（备）** 双端点。GitHub 的 `latest.json` 由流水线生成并作为 Release 附件上传（固定 URL：`https://github.com/lanhui100/pony_clean/releases/latest/download/latest.json`）；CNB 继续维护 git raw 清单作备用。注意 endpoint 编译进二进制——v0.2.0 及更早的已装客户端仍只走 CNB，升级到 v0.2.1+ 后才启用 GitHub 源。**（2026-08-22 起双端点收敛为 GitHub 单端点，见本节顶部决策变更；CNB 备用清单自 v0.1.2 起从未跟上过版本，移除无实际损失。）**
-6. **构建验证**：推送后到 GitHub Actions 页面确认 `Build Windows Installers` 全绿，Release 附件含双架构 `setup.exe` + `.sig`（约 8 分钟，缓存生效后）。
+1. **tag 必须指向包含 workflow 文件的提交**：`.github/workflows/build-installers.yml` 必须在 tag 指向的提交里，否则不会触发构建（需 `git tag -f vX.Y.Z main` 重指向后推送）。
+2. **版本守卫**：流水线校验 tag 与 `tauri.conf.json` version 一致（`vX.Y.Z` == `X.Y.Z`），不一致直接失败——必须用 `bump-version.mjs` 发版，禁止手动打 tag。
+3. **发版密钥**：仓库 Secrets 需配置 `TAURI_SIGNING_PRIVATE_KEY`（密钥带密码时还需 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`）、`MINIO_S3_ACCESS_KEY`、`MINIO_S3_SECRET_KEY`。正式 tag 发版缺失任一密钥即 fail-closed 中止（构建前校验 MinIO 凭据）；`workflow_dispatch` 手动构建无签名密钥时降级关闭 updater 产物（仅安装包，无 `.sig`、无 `latest.json`，不触发 `release` job）。
+4. **镜像失败或已发布版本**：镜像/回验失败时草稿 Release 不公开（fail-closed）；已公开的同名 tag 拒绝覆盖，需 bump 版本后重发。
+5. **构建与镜像验证**：推送后到 GitHub Actions 页面确认 `Build Windows Installers` 全绿，Release 附件含双架构 `setup.exe` + 各自 `.sig` + `latest.json`，且 `https://s3.ponyjob.top/pony-clean/latest.json` 的 version 为本次版本（约 8 分钟，缓存生效后）。
 
 ## bump-version.mjs 行为与守卫
 

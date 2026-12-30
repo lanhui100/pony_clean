@@ -12,10 +12,11 @@
 6. [ ] 工作树仅剩版本文件改动（其他 WIP 用 `git stash -u` 暂存）后执行
      `node scripts/bump-version.mjs <新版本> --commit --tag` — 生成 `chore(release): vX.Y.Z` 提交 + `vX.Y.Z` tag
 7. [ ] `git push --follow-tags` — 推送提交与 tag（勿漏）；`git ls-remote --tags origin` 验证 tag 已推
-8. [ ] 推送后确认 GitHub 流水线自动构建成功（无需手动上传产物；2026-08-22 起发版收敛为 GitHub 单平台，见 docs/DESIGN.md ADR-013）：
-     - GitHub Actions：Actions 页面 `Build Windows Installers` 全绿；[GitHub Release](https://github.com/lanhui100/pony_clean/releases) 附件含 `x64-setup.exe` + `arm64-setup.exe` + 各自 `.sig` + `latest.json`（约 8 分钟）
-9. [ ] 验证 GitHub 更新端点可达：`https://github.com/lanhui100/pony_clean/releases/latest/download/latest.json` 返回正确清单（version = 本次版本、双架构 url + signature、pub_date 为 RFC 3339）
-10. [ ] 若 GitHub Release 附件缺失/构建失败，按 [docs/VERSIONING.md](docs/VERSIONING.md) 注意事项排查（tag 指向、版本守卫、签名密钥）
+8. [ ] 推送后确认发布流水线全绿（Actions 页面 `Build Windows Installers`：草稿 → 校验 → 镜像 MinIO → 公开 latest，约 8 分钟）：
+     - [GitHub Release](https://github.com/lanhui100/pony_clean/releases) 附件含 `x64-setup.exe` + `arm64-setup.exe` + 各自 `.sig` + `latest.json`
+9. [ ] 验证首选更新源可达：`https://s3.ponyjob.top/pony-clean/latest.json` 返回本次版本清单（version = 本次版本、双架构 url 指向 MinIO 前缀 + signature、pub_date 为 RFC 3339）
+10. [ ] 验证 GitHub 兜底清单可达：`https://github.com/lanhui100/pony_clean/releases/latest/download/latest.json` 返回本次版本清单
+11. [ ] 若 Release 附件缺失/构建或镜像失败，按 [docs/VERSIONING.md](docs/VERSIONING.md) 注意事项排查（tag 指向、版本守卫、发版密钥）
 
 ## Pre-release Manual Verification
 

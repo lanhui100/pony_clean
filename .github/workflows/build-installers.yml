@@ -9,6 +9,10 @@
 #   arm64  : target/aarch64-pc-windows-msvc/release/bundle/nsis/PonyClean_<ver>_arm64-setup.exe + .exe.sig
 # 签名：正式 tag 发版要求配置 TAURI_SIGNING_PRIVATE_KEY（缺失时 fail-closed 中止，防止发布残缺 Release）；
 #       workflow_dispatch 手动构建无密钥时自动降级关闭 createUpdaterArtifacts 并跳过 latest.json。
+# 发布顺序（MinIO 首选 + GitHub 兜底，决策见 .agents/notes/implemented/architecture/2026-12-29-minio-first-release-mirror-and-updater-fallback.md）：
+#   草稿 Release → 校验草稿资产与清单 → 镜像到 MinIO 公网桶并回验 → 公开为 latest → 公开后校验。
+#   必须「先镜像再公开」：Tauri updater 命中第一个可解析清单即停止，镜像滞后会被误判「已是最新」。
+# 镜像凭据：正式 tag 发版要求配置 MINIO_S3_ACCESS_KEY / MINIO_S3_SECRET_KEY（缺失时 fail-closed）。
 
 name: Build Windows Installers
 
@@ -68,6 +72,17 @@ jobs:
           $tag = $env:TAG_NAME
           $ver = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
           if ($tag -ne "v$ver") { throw "tag $tag 与配置版本 v$ver 不一致，请用 scripts/bump-version.mjs 发版" }
+
+      # 正式发版要求 MinIO 镜像凭据齐全（fail-closed；提前到构建前失败，避免白跑 8 分钟构建）
+      - name: 校验 MinIO 镜像凭据齐全
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          MINIO_S3_ACCESS_KEY: ${{ secrets.MINIO_S3_ACCESS_KEY }}
+          MINIO_S3_SECRET_KEY: ${{ secrets.MINIO_S3_SECRET_KEY }}
+        run: |
+          if (-not $env:MINIO_S3_ACCESS_KEY) { throw "正式 tag 发版必须配置 MINIO_S3_ACCESS_KEY（fail-closed，防止只发半边）" }
+          if (-not $env:MINIO_S3_SECRET_KEY) { throw "正式 tag 发版必须配置 MINIO_S3_SECRET_KEY（fail-closed，防止只发半边）" }
 
       # x64：原生构建（host target = x86_64-pc-windows-msvc），零交叉编译
       - name: 构建 x64 安装包（原生）
@@ -167,14 +182,22 @@ jobs:
           if-no-files-found: error
           path: dist-artifacts/
 
-  # 仅在 tag 触发且 build 成功后授予 contents: write 创建 Release（最小权限隔离）
+  # 仅在 tag 触发且 build 成功后授予 contents: write 创建 Release（最小权限隔离）。
+  # 发布顺序：草稿 Release → 校验草稿资产与清单 → 镜像到 MinIO（首选源）并回验 → 公开为 latest → 公开后校验。
+  # 必须先镜像再公开：Tauri updater 命中第一个可解析清单即停止，镜像滞后会被误判「已是最新」。
   release:
     needs: build
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
       contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      MIRROR_ENDPOINT: https://s3.ponyjob.top
+      MIRROR_BUCKET: pony-clean
+      MIRROR_URL_PREFIX: https://s3.ponyjob.top/pony-clean/
     steps:
       - uses: actions/checkout@v4
 
@@ -211,8 +234,212 @@ jobs:
           Write-Host "--- RELEASE_BODY.md ---"
           Get-Content RELEASE_BODY.md
 
-      - name: 创建 GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          files: dist-artifacts/*
-          body_path: RELEASE_BODY.md
+      - name: 创建或复用草稿 Release 并上传资产
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          if gh release view "$tag" --json isDraft >/dev/null 2>&1; then
+            is_draft="$(gh release view "$tag" --json isDraft --jq '.isDraft')"
+            if [ "$is_draft" != "true" ]; then
+              echo "::error::release $tag 已正式发布，拒绝覆盖（请 bump 版本后重新发版）"
+              exit 1
+            fi
+            echo "复用已有草稿 Release $tag（幂等重跑）"
+            gh release edit "$tag" --notes-file RELEASE_BODY.md
+            gh release upload "$tag" dist-artifacts/* --clobber
+          else
+            gh release create "$tag" --draft --title "$tag" --notes-file RELEASE_BODY.md dist-artifacts/*
+          fi
+
+      - name: 校验草稿 Release 资产与清单
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          ver="${tag#v}"
+          workdir="$(mktemp -d)"
+          trap 'rm -rf "$workdir"' EXIT
+
+          rel_id="$(gh release view "$tag" --json databaseId --jq '.databaseId')"
+          draft="$(gh api "repos/${GITHUB_REPOSITORY}/releases/${rel_id}" --jq '.draft')"
+          if [ "$draft" != "true" ]; then
+            echo "::error::release $tag 不是草稿状态（draft=${draft}），拒绝继续"
+            exit 1
+          fi
+
+          rows="$(gh api "repos/${GITHUB_REPOSITORY}/releases/${rel_id}/assets?per_page=100" --paginate \
+            --jq '.[] | [.name, (.id | tostring), (.size | tostring)] | @tsv')"
+          x64="PonyClean_${ver}_x64-setup.exe"
+          arm="PonyClean_${ver}_arm64-setup.exe"
+          for name in "$x64" "${x64}.sig" "$arm" "${arm}.sig" latest.json; do
+            count="$(awk -F '\t' -v n="$name" '$1 == n { c++ } END { print c + 0 }' <<< "$rows")"
+            if [ "$count" -ne 1 ]; then
+              echo "::error::草稿 Release $tag 资产 $name 数量异常（count=${count}）"
+              exit 1
+            fi
+            size="$(awk -F '\t' -v n="$name" '$1 == n { print $3; exit }' <<< "$rows")"
+            if [ -z "$size" ] || [ "$size" -le 0 ]; then
+              echo "::error::草稿 Release $tag 资产 $name 为空（size=${size:-unknown}）"
+              exit 1
+            fi
+          done
+
+          asset_id() { awk -F '\t' -v n="$1" '$1 == n { print $2; exit }' <<< "$rows"; }
+          gh api -H "Accept: application/octet-stream" \
+            "repos/${GITHUB_REPOSITORY}/releases/assets/$(asset_id latest.json)" > "${workdir}/latest.json"
+          manifest_ver="$(jq -r '.version // empty' "${workdir}/latest.json")"
+          if [ "$manifest_ver" != "$ver" ]; then
+            echo "::error::latest.json version 为 '${manifest_ver}'，期望 '${ver}'"
+            exit 1
+          fi
+          url_prefix="https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/"
+          for spec in "windows-x86_64:${x64}" "windows-aarch64:${arm}"; do
+            plat="${spec%%:*}"
+            expected="${spec#*:}"
+            url="$(jq -r --arg p "$plat" '.platforms[$p].url // empty' "${workdir}/latest.json")"
+            signature="$(jq -r --arg p "$plat" '.platforms[$p].signature // empty' "${workdir}/latest.json")"
+            if [ "$url" != "${url_prefix}${expected}" ]; then
+              echo "::error::latest.json platforms[\"$plat\"].url '${url}' 不指向本次 Release 资产 '${expected}'"
+              exit 1
+            fi
+            if [ -z "$signature" ]; then
+              echo "::error::latest.json platforms[\"$plat\"].signature 为空"
+              exit 1
+            fi
+            gh api -H "Accept: application/octet-stream" \
+              "repos/${GITHUB_REPOSITORY}/releases/assets/$(asset_id "${expected}.sig")" > "${workdir}/asset.sig"
+            asset_sig="$(tr -d '[:space:]' < "${workdir}/asset.sig")"
+            manifest_sig="$(printf '%s' "$signature" | tr -d '[:space:]')"
+            if [ -z "$asset_sig" ] || [ "$asset_sig" != "$manifest_sig" ]; then
+              echo "::error::latest.json platforms[\"$plat\"].signature 与 ${expected}.sig 不一致"
+              exit 1
+            fi
+          done
+          echo "草稿 Release $tag 资产与清单校验通过"
+
+      - name: 镜像安装包与清单到 MinIO（首选源）
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.MINIO_S3_ACCESS_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.MINIO_S3_SECRET_KEY }}
+          AWS_DEFAULT_REGION: us-east-1
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          ver="${tag#v}"
+          workdir="$(mktemp -d)"
+          trap 'rm -rf "$workdir"' EXIT
+
+          # GitHub 侧 latest.json 保留 GitHub 下载地址作兜底；镜像版把平台 URL 改写为 MinIO 前缀
+          jq --arg prefix "$MIRROR_URL_PREFIX" '
+            .platforms |= with_entries(.value.url = ($prefix + (.value.url | split("/") | last)))
+          ' dist-artifacts/latest.json > "${workdir}/latest.mirror.json"
+
+          # 对齐 pony-speak：规避 AWS CLI v2 CRT 跨区上传触发 AWS_ERROR_HTTP_CHANNEL_THROUGHPUT_FAILURE
+          cat > "${workdir}/aws-config" <<'EOF'
+          [default]
+          retry_mode = standard
+          max_attempts = 5
+          s3 =
+            preferred_transfer_client = classic
+            max_concurrent_requests = 2
+            multipart_chunksize = 5MB
+          EOF
+          export AWS_CONFIG_FILE="${workdir}/aws-config"
+
+          upload() {
+            local src="$1" key="$2" ctype="$3" cache="$4" attempt
+            for attempt in 1 2 3 4 5; do
+              if aws --endpoint-url "$MIRROR_ENDPOINT" \
+                --cli-connect-timeout 30 --cli-read-timeout 300 \
+                s3 cp "$src" "s3://${MIRROR_BUCKET}/${key}" \
+                --only-show-errors --content-type "$ctype" --cache-control "$cache"; then
+                return 0
+              fi
+              echo "::warning::upload of ${key} failed on attempt ${attempt}/5; retrying..."
+              sleep $((attempt * 5))
+            done
+            echo "::error::failed to upload ${key} to MinIO after 5 attempts"
+            return 1
+          }
+
+          x64="PonyClean_${ver}_x64-setup.exe"
+          arm="PonyClean_${ver}_arm64-setup.exe"
+          # 1) 先上传不可变制品（安装包 + .sig）
+          upload "dist-artifacts/${x64}" "${x64}" application/octet-stream "public, max-age=31536000, immutable"
+          upload "dist-artifacts/${x64}.sig" "${x64}.sig" application/octet-stream "public, max-age=31536000, immutable"
+          upload "dist-artifacts/${arm}" "${arm}" application/octet-stream "public, max-age=31536000, immutable"
+          upload "dist-artifacts/${arm}.sig" "${arm}.sig" application/octet-stream "public, max-age=31536000, immutable"
+
+          # 2) 最后原子翻新可变清单 latest.json
+          upload "${workdir}/latest.mirror.json" latest.json application/json "public, max-age=0, must-revalidate"
+
+          # 3) 公网回验：版本、URL 前缀与安装包可达
+          curl -fsS --retry 5 --retry-delay 3 "${MIRROR_URL_PREFIX}latest.json" -o "${workdir}/mirror-latest.json"
+          mirror_ver="$(jq -r '.version // empty' "${workdir}/mirror-latest.json")"
+          if [ "$mirror_ver" != "$ver" ]; then
+            echo "::error::镜像 latest.json 版本为 '${mirror_ver}'，期望 '${ver}'"
+            exit 1
+          fi
+          for plat in windows-x86_64 windows-aarch64; do
+            url="$(jq -r --arg p "$plat" '.platforms[$p].url // empty' "${workdir}/mirror-latest.json")"
+            case "$url" in
+              "${MIRROR_URL_PREFIX}"*) ;;
+              *)
+                echo "::error::镜像 latest.json platforms[\"$plat\"].url '${url}' 未指向 ${MIRROR_URL_PREFIX}"
+                exit 1
+                ;;
+            esac
+            code="$(curl -sS -I -o /dev/null -w '%{http_code}' --retry 5 --retry-delay 3 "$url")"
+            if [ "$code" != "200" ]; then
+              echo "::error::镜像安装包 $url 公网不可达（HTTP ${code}）"
+              exit 1
+            fi
+          done
+          echo "MinIO 镜像已就绪：${MIRROR_URL_PREFIX}latest.json (${ver})"
+
+      - name: 公开草稿 Release 并设为 latest
+        run: |
+          set -euo pipefail
+          gh release edit "$GITHUB_REF_NAME" --draft=false --latest
+
+      - name: 公开后校验（GitHub 兜底 + MinIO 首选）
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          ver="${tag#v}"
+          ok=0
+          for attempt in $(seq 1 10); do
+            rel_json="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${tag}" 2>/dev/null || true)"
+            latest_tag="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq '.tag_name' 2>/dev/null || true)"
+            if [ -n "$rel_json" ] \
+              && [ "$(printf '%s' "$rel_json" | jq -r '.draft')" = "false" ] \
+              && [ "$latest_tag" = "$tag" ] \
+              && printf '%s' "$rel_json" | jq -e '.assets | map(.name) | index("latest.json") != null' >/dev/null; then
+              ok=1
+              break
+            fi
+            echo "attempt ${attempt}/10: release ${tag} 尚未公开或 latest 未指向该版本"
+            sleep 3
+          done
+          if [ "$ok" -ne 1 ]; then
+            echo "::error::发布后校验失败：Release ${tag} 未公开或 latest 未指向该版本"
+            exit 1
+          fi
+
+          curl -fsSL --retry 5 --retry-delay 3 \
+            "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/latest.json" -o /tmp/gh-latest.json
+          gh_ver="$(jq -r '.version // empty' /tmp/gh-latest.json)"
+          if [ "$gh_ver" != "$ver" ]; then
+            echo "::error::GitHub 兜底清单版本为 '${gh_ver}'，期望 '${ver}'"
+            exit 1
+          fi
+          mirror_tmp="$(mktemp)"
+          trap 'rm -f "$mirror_tmp"' EXIT
+          curl -fsS --retry 5 --retry-delay 3 "${MIRROR_URL_PREFIX}latest.json" -o "$mirror_tmp"
+          mirror_ver="$(jq -r '.version // empty' "$mirror_tmp")"
+          if [ "$mirror_ver" != "$ver" ]; then
+            echo "::error::MinIO 清单版本为 '${mirror_ver}'，期望 '${ver}'"
+            exit 1
+          fi
+          echo "发布完成并校验通过：${tag}"
