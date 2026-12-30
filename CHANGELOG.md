@@ -8,6 +8,8 @@
 
 <!-- 合并新变更后在此按类型追加条目：- Added: / - Changed: / - Fixed: / - Removed: / - Security:（中文描述） -->
 
+- Changed: 自动更新源改为 MinIO 首选（`https://s3.ponyjob.top/pony-clean/latest.json`）+ GitHub 兜底；发布流水线按「草稿 → 校验 → 镜像 MinIO → 公开 latest」顺序执行（先镜像再公开，避免清单滞后误判已是最新）
+
 ## [1.3.0] - 2026-12-29
 
 <!-- 合并新变更后在此按类型追加条目：- Added: / - Changed: / - Fixed: / - Removed: / - Security:（中文描述） -->
